@@ -1,10 +1,15 @@
-//! Resolution presets and custom export sizes.
+//! Export rules, resolution presets, and the single-variation export request.
 //!
 //! Previews derive their pixel size and normalized domain from the exact export size, so every resolution rule lives here instead of in the interface.
+//! An export always targets one variation, and the request keeps the editable base seed and zero-based tile index beside the derived tile seed.
 
 use std::fmt;
+use std::path::PathBuf;
 
-use crate::algorithms::render_request::{DomainExtent, PixelSize};
+use crate::algorithms::algorithm::AlgorithmIdentifier;
+use crate::algorithms::hash;
+use crate::algorithms::parameters::ParameterSet;
+use crate::algorithms::render_request::{DomainExtent, PixelSize, RenderRequest};
 
 /// The smallest allowed custom export edge.
 pub const MIN_CUSTOM_EDGE: u32 = 256;
@@ -195,6 +200,118 @@ pub enum ResolutionError {
     /// One edge was zero, which cannot name a wallpaper size.
     #[error("custom resolution edges must be nonzero")]
     ZeroEdge,
+}
+
+/// The file format written by an export.
+///
+/// The first release writes PNG only. The enum remains a separate control so a later format changes the writer and the panel rather than the request.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExportFormat {
+    /// A PNG image with embedded replay metadata.
+    #[default]
+    Png,
+}
+
+impl ExportFormat {
+    /// Returns the short uppercase label shown in the export panel.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+        }
+    }
+}
+
+/// The resolution, destination folder, and format selected for export.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportRules {
+    /// The exact export resolution.
+    pub resolution: Resolution,
+    /// The destination folder chosen by the user, or `None` when none resolved.
+    pub directory: Option<PathBuf>,
+    /// The selected output format.
+    pub format: ExportFormat,
+}
+
+impl ExportRules {
+    /// Creates rules with the given resolution and destination.
+    #[must_use]
+    pub fn new(resolution: Resolution, directory: Option<PathBuf>) -> Self {
+        Self {
+            resolution,
+            directory,
+            format: ExportFormat::Png,
+        }
+    }
+
+    /// Builds the request for one zero-based variation.
+    ///
+    /// Returns `None` when the resolution is empty or the tile index does not fit a `u32`.
+    #[must_use]
+    pub fn request(
+        &self,
+        algorithm: AlgorithmIdentifier,
+        base_seed: u64,
+        tile_index: usize,
+        parameters: &ParameterSet,
+    ) -> Option<ExportRequest> {
+        ExportRequest::for_tile(
+            algorithm,
+            base_seed,
+            tile_index,
+            parameters,
+            self.resolution,
+        )
+    }
+}
+
+/// One selected variation rendered at full export resolution.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportRequest {
+    /// The full-resolution render description, including the derived tile seed.
+    pub render: RenderRequest,
+    /// The editable base seed recorded for replay.
+    pub base_seed: u64,
+    /// The zero-based grid index recorded for replay.
+    pub tile_index: u32,
+}
+
+impl ExportRequest {
+    /// Builds a full-resolution request for one zero-based variation.
+    ///
+    /// The render seed derives from [`hash::variation_seed`], and the domain derives from the exact export size.
+    /// Returns `None` when the index does not fit a `u32` or the size is empty.
+    #[must_use]
+    pub fn for_tile(
+        algorithm: AlgorithmIdentifier,
+        base_seed: u64,
+        tile_index: usize,
+        parameters: &ParameterSet,
+        resolution: Resolution,
+    ) -> Option<Self> {
+        let tile_index = u32::try_from(tile_index).ok()?;
+        let size = resolution.size();
+        if size.is_empty() {
+            return None;
+        }
+
+        let render = RenderRequest::new(
+            algorithm,
+            hash::variation_seed(base_seed, tile_index),
+            size,
+            DomainExtent::from_export_size(size),
+            parameters.clone(),
+        );
+
+        Some(Self {
+            render,
+            base_seed,
+            tile_index,
+        })
+    }
 }
 
 #[cfg(test)]

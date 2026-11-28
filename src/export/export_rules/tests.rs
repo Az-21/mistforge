@@ -1,9 +1,16 @@
 //! Preset coverage, custom clamping, and aspect handling tests.
 
+use std::path::PathBuf;
+
 use super::{
-    AspectRatio, MAX_CUSTOM_EDGE, MIN_CUSTOM_EDGE, Resolution, ResolutionError, ResolutionPreset,
+    AspectRatio, ExportFormat, ExportRequest, ExportRules, MAX_CUSTOM_EDGE, MIN_CUSTOM_EDGE,
+    Resolution, ResolutionError, ResolutionPreset,
 };
-use crate::algorithms::render_request::PixelSize;
+use crate::algorithms::algorithm::AlgorithmIdentifier;
+use crate::algorithms::hash;
+use crate::algorithms::parameters::ParameterSet;
+use crate::algorithms::registry;
+use crate::algorithms::render_request::{DomainExtent, PixelSize};
 
 #[test]
 fn every_preset_is_listed_with_its_exact_size() {
@@ -105,4 +112,80 @@ fn portrait_preset_stays_distinct_from_landscape() {
     assert_eq!(portrait.aspect_ratio().horizontal(), 9);
     assert_eq!(portrait.aspect_ratio().vertical(), 16);
     assert_ne!(landscape.aspect_ratio(), portrait.aspect_ratio());
+}
+
+#[test]
+fn export_requests_keep_the_base_seed_and_zero_based_tile_index() {
+    let algorithm = registry::algorithms()
+        .first()
+        .copied()
+        .expect("the registry should contain an algorithm");
+    let parameters = ParameterSet::with_defaults(algorithm.parameters());
+    let resolution = Resolution::preset(ResolutionPreset::FullHd);
+    let request = ExportRequest::for_tile(
+        algorithm.identifier(),
+        u64::MAX - 1,
+        4,
+        &parameters,
+        resolution,
+    )
+    .expect("a preset size should build an export request");
+
+    assert_eq!(request.base_seed, u64::MAX - 1);
+    assert_eq!(request.tile_index, 4);
+    assert_eq!(request.render.algorithm, algorithm.identifier());
+    assert_eq!(request.render.seed, hash::variation_seed(u64::MAX - 1, 4));
+    assert_eq!(request.render.size, PixelSize::new(1920, 1080));
+    assert_eq!(
+        request.render.domain,
+        DomainExtent::from_export_size(PixelSize::new(1920, 1080))
+    );
+    assert_eq!(request.render.parameters, parameters);
+}
+
+#[test]
+fn export_rules_build_one_variation_with_a_png_format() {
+    let algorithm = registry::algorithms()
+        .first()
+        .copied()
+        .expect("the registry should contain an algorithm");
+    let parameters = ParameterSet::with_defaults(algorithm.parameters());
+    let resolution = Resolution::preset(ResolutionPreset::QuadHd);
+    let rules = ExportRules::new(resolution, Some(PathBuf::from("exports")));
+    let request = rules
+        .request(algorithm.identifier(), 11, 2, &parameters)
+        .expect("the rules should build a request");
+
+    assert_eq!(rules.format, ExportFormat::Png);
+    assert_eq!(ExportFormat::Png.label(), "PNG");
+    assert_eq!(request.tile_index, 2);
+    assert_eq!(request.base_seed, 11);
+    assert_eq!(request.render.size, PixelSize::new(2560, 1440));
+}
+
+#[test]
+fn export_requests_reject_an_index_that_does_not_fit_a_u32() {
+    let algorithm = registry::algorithms()
+        .first()
+        .copied()
+        .expect("the registry should contain an algorithm");
+    let parameters = ParameterSet::with_defaults(algorithm.parameters());
+    let Some(oversized) = usize::try_from(u32::MAX)
+        .ok()
+        .and_then(|maximum| maximum.checked_add(1))
+    else {
+        return;
+    };
+
+    assert!(
+        ExportRequest::for_tile(
+            AlgorithmIdentifier::new("noise-field"),
+            1,
+            oversized,
+            &parameters,
+            Resolution::preset(ResolutionPreset::FullHd),
+        )
+        .is_none(),
+        "an index beyond u32 should not construct an export request"
+    );
 }

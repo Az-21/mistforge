@@ -8,13 +8,14 @@ use std::fmt;
 use std::mem;
 use std::sync::Arc;
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, KeyDownEvent, ObjectFit, Render,
-    RenderImage, Window, div, img, px,
+    AnyElement, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, KeyDownEvent, ObjectFit,
+    Render, RenderImage, Window, div, img, px,
 };
 
 use crate::algorithms::hash;
@@ -271,6 +272,20 @@ impl VariationGrid {
         true
     }
 
+    /// Selects one tile and requests the single-variation export for it.
+    ///
+    /// The hover export control uses this path so every export action targets the selected tile.
+    pub fn select_and_export(&mut self, tile_index: usize, cx: &mut Context<'_, Self>) -> bool {
+        if !self.model.select(tile_index) {
+            return false;
+        }
+
+        cx.emit(VariationGridEvent::Selected(tile_index));
+        cx.emit(VariationGridEvent::ExportRequested);
+        cx.notify();
+        true
+    }
+
     /// Clears the selection.
     pub fn clear_selection(&mut self, cx: &mut Context<'_, Self>) {
         self.model.clear_selection();
@@ -306,6 +321,13 @@ impl VariationGrid {
             grid.focus_handle.focus(window, cx);
             grid.select(tile_index, cx);
         });
+        let export = context.listener(move |grid: &mut Self, _: &ClickEvent, window, cx| {
+            grid.focus_handle.focus(window, cx);
+            grid.select_and_export(tile_index, cx);
+        });
+        let group_name = format!("variation-tile-{tile_index}");
+        let hover_group = group_name.clone();
+        let tile_number = tile_index.saturating_add(1);
 
         v_flex()
             .id(("variation-tile", tile_index))
@@ -319,14 +341,30 @@ impl VariationGrid {
             .border_color(border)
             .track_focus(&self.focus_handle)
             .on_click(click)
+            .group(group_name)
             .child(
                 div()
+                    .relative()
                     .h(px(150.0))
                     .w_full()
                     .rounded(px(4.0))
                     .overflow_hidden()
                     .bg(PREVIEW_BACKGROUND)
-                    .child(tile_content(image, &state)),
+                    .child(tile_content(image, &state))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(6.0))
+                            .right(px(6.0))
+                            .opacity(0.0)
+                            .group_hover(hover_group, |style| style.opacity(1.0))
+                            .child(
+                                Button::new(ElementId::named_usize("tile-export", tile_index))
+                                    .label("Export")
+                                    .accessibility_label(format!("Export tile {tile_number}"))
+                                    .on_click(export),
+                            ),
+                    ),
             )
             .child(Label::new(caption).text_color(TEXT_MUTED))
             .into_any_element()

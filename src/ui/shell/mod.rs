@@ -1,16 +1,19 @@
-//! The three-column application shell with preview scheduling and a status bar.
+//! The three-column application shell with preview scheduling, export, and a status bar.
 //!
-//! The shell owns application state, the preview scheduler, the render pools, and the child views.
-//! Parameter, seed, algorithm, and resolution changes all flow through one scheduling path so cancellation and debounce stay consistent.
+//! The shell owns application state, the preview scheduler, render pools, persisted settings, and the child views.
+//! Parameter, seed, algorithm, and resolution changes all flow through one scheduling path so cancellation and debounce stay consistent, and every export runs one full-resolution image at a time.
 
 use std::fmt;
+use std::mem;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Entity, Render, Subscription, Task, Window, div, px,
@@ -21,21 +24,23 @@ use crate::algorithms::cancel_token::CancelToken;
 use crate::algorithms::hash;
 use crate::algorithms::render_request::RenderRequest;
 use crate::app::app_state::{AppState, RefreshMode, VARIATION_COUNT};
-use crate::app::preview_cache::{
-    PREVIEW_LONG_EDGE, PreviewCache, PreviewKey, preview_request, preview_size_for_export,
-};
+use crate::app::preview_cache::{PreviewCache, PreviewKey, preview_request};
 use crate::app::preview_scheduler::{
     AcceptOutcome, PreviewGeneration, PreviewScheduler, ScheduleDecision, ScheduleTrigger,
 };
 use crate::app::render_pools::RenderPools;
-use crate::export::export_rules::{Resolution, ResolutionPreset};
+use crate::configuration::Settings;
+use crate::export::export_metadata::ExportMetadata;
+use crate::export::export_rules::Resolution;
+use crate::export::png_writer::{self, ExportOutcome};
 use crate::render::cpu_renderer::CpuRenderer;
 use crate::render::renderer::{RenderError, RenderResult, Renderer as _};
 use crate::ui::algorithm_browser::{AlgorithmBrowser, AlgorithmBrowserEvent};
+use crate::ui::export_panel::{ExportPanel, ExportPanelEvent};
 use crate::ui::parameter_editor::{ParameterEditor, ParameterEditorEvent};
 use crate::ui::preview_upload::preview_render_image;
 use crate::ui::theme::{
-    ACCENT, APP_BACKGROUND, BORDER, DANGER, HEADER_HEIGHT, PANEL_BACKGROUND, PREVIEW_BACKGROUND,
+    APP_BACKGROUND, BORDER, DANGER, HEADER_HEIGHT, PANEL_BACKGROUND, PREVIEW_BACKGROUND,
     SIDE_COLUMN_MAX_WIDTH, SIDE_COLUMN_MIN_WIDTH, SIDE_COLUMN_WIDTH, SPACING_LG, SPACING_MD,
     SPACING_SM, STATUS_BAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
 };
@@ -47,7 +52,9 @@ pub struct Shell {
     grid: Entity<VariationGrid>,
     browser: Entity<AlgorithmBrowser>,
     editor: Entity<ParameterEditor>,
+    export_panel: Entity<ExportPanel>,
     seed_input: Entity<InputState>,
+    settings: Settings,
     renderer: CpuRenderer,
     pools: Option<Arc<RenderPools>>,
     scheduler: PreviewScheduler,
@@ -55,6 +62,9 @@ pub struct Shell {
     debounce_task: Option<Task<()>>,
     pending_seed_text: Option<String>,
     seed_error: Option<String>,
+    export_running: bool,
+    export_cancel: Option<CancelToken>,
+    pending_notifications: Vec<Notification>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,6 +75,7 @@ impl fmt::Debug for Shell {
             .field("generation", &self.scheduler.generation())
             .field("in_flight", &self.scheduler.is_in_flight())
             .field("debounce_scheduled", &self.debounce_task.is_some())
+            .field("export_running", &self.export_running)
             .finish_non_exhaustive()
     }
 }
@@ -84,6 +95,15 @@ impl Shell {
                 .default_value(base_seed.to_string())
                 .submit_on_enter(true)
         });
+
+        let loaded = Settings::load();
+        if let Some(error) = loaded.error() {
+            tracing::warn!(%error, "export settings fell back to a default folder");
+        }
+        let export_directory = loaded.settings().export_directory().map(Path::to_path_buf);
+        let settings = loaded.into_settings();
+        let export_panel =
+            cx.new(|cx| ExportPanel::new(state.clone(), export_directory, window, cx));
 
         let pools = match RenderPools::new() {
             Ok(pools) => Some(Arc::new(pools)),
@@ -108,9 +128,7 @@ impl Shell {
                 |shell, _, event: &VariationGridEvent, cx| match event {
                     VariationGridEvent::Selected(index) => shell.on_tile_selected(*index, cx),
                     VariationGridEvent::RerollRequested => shell.reroll(cx),
-                    VariationGridEvent::ExportRequested => {
-                        shell.set_status("Export arrives in the next milestone.", cx);
-                    }
+                    VariationGridEvent::ExportRequested => shell.start_export(cx),
                 },
             ),
         );
@@ -125,6 +143,17 @@ impl Shell {
             ),
         );
         subscriptions.push(cx.subscribe(
+            &export_panel,
+            |shell, _, event: &ExportPanelEvent, cx| match event {
+                ExportPanelEvent::ResolutionChanged(resolution) => {
+                    shell.set_resolution(*resolution, cx);
+                }
+                ExportPanelEvent::FolderChosen(path) => shell.on_folder_chosen(path, cx),
+                ExportPanelEvent::ExportRequested => shell.start_export(cx),
+                ExportPanelEvent::CancelRequested => shell.cancel_export(cx),
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &seed_input,
             |shell, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => shell.commit_seed(cx),
@@ -137,7 +166,9 @@ impl Shell {
             grid,
             browser,
             editor,
+            export_panel,
             seed_input,
+            settings,
             renderer: CpuRenderer::new(),
             pools,
             scheduler: PreviewScheduler::new(),
@@ -145,6 +176,9 @@ impl Shell {
             debounce_task: None,
             pending_seed_text: None,
             seed_error: None,
+            export_running: false,
+            export_cancel: None,
+            pending_notifications: Vec::new(),
             _subscriptions: subscriptions,
         };
         shell.schedule(ScheduleTrigger::RefreshRequested, cx);
@@ -356,10 +390,12 @@ impl Shell {
             );
         }
 
-        self.set_status(
-            format!("{completed} of {VARIATION_COUNT} previews ready"),
-            cx,
-        );
+        if !self.export_running {
+            self.set_status(
+                format!("{completed} of {VARIATION_COUNT} previews ready"),
+                cx,
+            );
+        }
     }
 
     fn spawn_preview(
@@ -435,7 +471,9 @@ impl Shell {
             }
         }
 
-        self.set_status(format!("{completed} of {total} previews ready"), cx);
+        if !self.export_running {
+            self.set_status(format!("{completed} of {total} previews ready"), cx);
+        }
     }
 
     fn set_status(&self, status: impl Into<String>, cx: &mut Context<'_, Self>) {
@@ -445,6 +483,145 @@ impl Shell {
             cx.notify();
         });
         cx.notify();
+    }
+
+    fn on_folder_chosen(&mut self, path: &Path, cx: &mut Context<'_, Self>) {
+        self.settings.set_export_directory(Some(path.to_path_buf()));
+        match self.settings.save() {
+            Ok(()) => self.set_status(format!("Export folder set to {}", path.display()), cx),
+            Err(error) => {
+                let message = format!("Export folder kept for this session: {error}");
+                self.set_status(message.clone(), cx);
+                self.pending_notifications
+                    .push(Notification::warning(message));
+            }
+        }
+    }
+
+    fn start_export(&mut self, cx: &mut Context<'_, Self>) {
+        if self.export_running {
+            self.set_status("An export is already running.", cx);
+            return;
+        }
+
+        let state = self.state.read(cx).clone();
+        let Some(request) = self.export_panel.read(cx).export_request(&state) else {
+            self.set_status("Select a variation before exporting.", cx);
+            return;
+        };
+        let Some(directory) = self
+            .export_panel
+            .read(cx)
+            .directory()
+            .map(Path::to_path_buf)
+        else {
+            self.set_status("Choose an export folder before exporting.", cx);
+            return;
+        };
+
+        let metadata = ExportMetadata::new(&request);
+        let cancel = CancelToken::new();
+        self.export_running = true;
+        self.export_cancel = Some(cancel.clone());
+        self.export_panel
+            .update(cx, |panel, cx| panel.set_export_running(true, cx));
+        self.set_status(
+            format!(
+                "Rendering export: {} x {} (1 of 1 image)",
+                request.render.size.width, request.render.size.height
+            ),
+            cx,
+        );
+
+        let renderer = self.renderer;
+        let pools = self.pools.clone();
+        let task = cx.spawn(async move |weak, cx| {
+            let render_request = request.render.clone();
+            let render_cancel = cancel.clone();
+            let render_result = cx
+                .background_executor()
+                .spawn(async move {
+                    match pools {
+                        Some(pools) => pools
+                            .export()
+                            .install(|| renderer.render(&render_request, &render_cancel)),
+                        None => renderer.render(&render_request, &render_cancel),
+                    }
+                })
+                .await;
+
+            let image = match render_result {
+                Ok(RenderResult::Completed(image)) => image,
+                Ok(RenderResult::Cancelled) => {
+                    let _update = weak.update(cx, Self::finish_export_cancelled);
+                    return;
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _update =
+                        weak.update(cx, |shell, cx| shell.finish_export_error(&message, cx));
+                    return;
+                }
+            };
+
+            let _update = weak.update(cx, |shell, cx| {
+                shell.set_status("Encoding PNG (1 of 1 image)...", cx);
+            });
+
+            let encode_cancel = cancel.clone();
+            let encode_result = cx
+                .background_executor()
+                .spawn(async move {
+                    png_writer::write_png(&request, &image, &metadata, &directory, &encode_cancel)
+                })
+                .await;
+
+            let _update = weak.update(cx, |shell, cx| match encode_result {
+                Ok(ExportOutcome::Written { path }) => shell.finish_export_success(&path, cx),
+                Ok(ExportOutcome::Cancelled) => shell.finish_export_cancelled(cx),
+                Err(error) => shell.finish_export_error(&error.to_string(), cx),
+            });
+        });
+        task.detach();
+    }
+
+    fn cancel_export(&self, cx: &mut Context<'_, Self>) {
+        if let Some(cancel) = &self.export_cancel {
+            cancel.cancel();
+            self.set_status("Cancelling export...", cx);
+        }
+    }
+
+    fn finish_export_success(&mut self, path: &Path, cx: &mut Context<'_, Self>) {
+        self.finish_export(cx);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map_or_else(|| path.display().to_string(), String::from);
+        self.set_status(format!("Exported {name}"), cx);
+        self.pending_notifications
+            .push(Notification::success(format!("Exported {name}")));
+    }
+
+    fn finish_export_cancelled(&mut self, cx: &mut Context<'_, Self>) {
+        self.finish_export(cx);
+        self.set_status("Export cancelled.", cx);
+        self.pending_notifications
+            .push(Notification::warning("Export cancelled."));
+    }
+
+    fn finish_export_error(&mut self, message: &str, cx: &mut Context<'_, Self>) {
+        self.finish_export(cx);
+        self.set_status(format!("Export failed: {message}"), cx);
+        self.pending_notifications
+            .push(Notification::error(format!("Export failed: {message}")));
+    }
+
+    fn finish_export(&mut self, cx: &mut Context<'_, Self>) {
+        self.export_running = false;
+        self.export_cancel = None;
+        self.export_panel
+            .update(cx, |panel, cx| panel.set_export_running(false, cx));
     }
 
     fn header(&self, context: &Context<'_, Self>) -> AnyElement {
@@ -539,36 +716,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn export_column(&self, context: &Context<'_, Self>) -> AnyElement {
-        let state = self.state.read(context).clone();
-        let current = state.resolution();
-        let mut presets: Vec<AnyElement> = Vec::new();
-        for preset in ResolutionPreset::ALL {
-            let resolution = Resolution::preset(preset);
-            let listener = context.listener(move |shell, _: &ClickEvent, _, cx| {
-                shell.set_resolution(resolution, cx);
-            });
-            let button = Button::new(preset.label())
-                .label(preset.label())
-                .on_click(listener);
-            let button = if current == resolution {
-                button.primary()
-            } else {
-                button
-            };
-            presets.push(button.into_any_element());
-        }
-
-        let selection = match state.selected_tile() {
-            Some(index) => format!(
-                "Selected: tile {} of {VARIATION_COUNT}",
-                index.saturating_add(1)
-            ),
-            None => "No tile selected".to_owned(),
-        };
-        let size = state.export_size();
-        let preview = preview_size_for_export(size);
-
+    fn export_column(&self) -> AnyElement {
         v_flex()
             .w(SIDE_COLUMN_WIDTH)
             .min_w(SIDE_COLUMN_MIN_WIDTH)
@@ -578,33 +726,7 @@ impl Shell {
             .bg(PANEL_BACKGROUND)
             .border_l_1()
             .border_color(BORDER)
-            .child(section_heading("Export"))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(SPACING_MD)
-                    .p(SPACING_LG)
-                    .child(Label::new("Resolution").text_color(TEXT_MUTED))
-                    .child(v_flex().w_full().gap(SPACING_SM).children(presets))
-                    .child(
-                        Label::new(format!("{} x {}", size.width, size.height))
-                            .text_color(TEXT_MUTED),
-                    )
-                    .child(
-                        Label::new(format!(
-                            "Preview: {} x {} (long edge {PREVIEW_LONG_EDGE})",
-                            preview.width, preview.height
-                        ))
-                        .text_color(TEXT_MUTED),
-                    )
-                    .child(Label::new(selection).text_color(TEXT_PRIMARY))
-                    .child(Label::new("Format: PNG").text_color(TEXT_MUTED))
-                    .child(
-                        Label::new("Single-variation export arrives in the next milestone.")
-                            .text_color(ACCENT),
-                    ),
-            )
-            .child(div().flex_1())
+            .child(self.export_panel.clone())
             .into_any_element()
     }
 
@@ -629,6 +751,9 @@ impl Render for Shell {
             self.seed_input
                 .update(context, |input, cx| input.set_value(text, window, cx));
         }
+        for notification in mem::take(&mut self.pending_notifications) {
+            window.push_notification(notification, context);
+        }
 
         v_flex()
             .size_full()
@@ -642,24 +767,10 @@ impl Render for Shell {
                     .w_full()
                     .child(self.algorithm_column())
                     .child(self.preview_column())
-                    .child(self.export_column(context)),
+                    .child(self.export_column()),
             )
             .child(self.status_bar(context))
     }
-}
-
-fn section_heading(title: &'static str) -> AnyElement {
-    div()
-        .px(SPACING_LG)
-        .py(SPACING_MD)
-        .border_b_1()
-        .border_color(BORDER)
-        .child(
-            Label::new(title)
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(TEXT_PRIMARY),
-        )
-        .into_any_element()
 }
 
 fn parse_seed(text: &str) -> Result<u64, &'static str> {
