@@ -79,6 +79,30 @@ fn registry_lookup_finds_every_algorithm() {
 }
 
 #[test]
+fn registry_contains_six_generators() {
+    let expected = [
+        "noise-field",
+        "ridged-fractal",
+        "domain-warp",
+        "plasma",
+        "voronoi-cells",
+        "contour-lines",
+    ];
+
+    assert_eq!(
+        algorithms().len(),
+        expected.len(),
+        "the first release should register six generators"
+    );
+    for identifier in expected {
+        assert!(
+            find(AlgorithmIdentifier::new(identifier)).is_some(),
+            "{identifier} should be registered"
+        );
+    }
+}
+
+#[test]
 fn parameter_keys_are_unique_and_resolve() {
     for &algorithm in algorithms() {
         let specifications = algorithm.parameters();
@@ -202,6 +226,7 @@ fn cross_resolution_structure_is_preserved() {
     let export = PixelSize::new(3840, 2160);
     let small_size = PixelSize::new(256, 144);
     let large_size = PixelSize::new(512, 288);
+    let mut failures = Vec::new();
 
     for &algorithm in algorithms() {
         let small_request = request_for(algorithm, 44, small_size, export);
@@ -212,18 +237,27 @@ fn cross_resolution_structure_is_preserved() {
             .expect("both renders should match their declared sizes");
         let threshold = threshold_for(algorithm.identifier());
 
-        assert!(
-            score >= threshold,
-            "{} should keep its structure across resolutions, score {score} below {threshold}",
-            algorithm.identifier()
-        );
+        if score < threshold {
+            failures.push(format!(
+                "{}: {score} below {threshold}",
+                algorithm.identifier()
+            ));
+        }
     }
+
+    assert!(
+        failures.is_empty(),
+        "cross-resolution scores below threshold: {failures:?}"
+    );
 }
 
 fn threshold_for(identifier: AlgorithmIdentifier) -> f32 {
     match identifier.as_str() {
         "noise-field" => 0.90,
         "ridged-fractal" | "domain-warp" => 0.82,
+        "plasma" => 0.92,
+        "voronoi-cells" => 0.88,
+        "contour-lines" => 0.85,
         _ => 0.80,
     }
 }

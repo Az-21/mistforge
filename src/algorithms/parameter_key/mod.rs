@@ -52,6 +52,18 @@ pub mod keys {
     pub const TINT: ParameterKey = ParameterKey::new("tint");
     /// Coloring mode that selects monochrome or tinted output.
     pub const COLORING: ParameterKey = ParameterKey::new("coloring");
+    /// Number of sine waves summed into a plasma field.
+    pub const WAVES: ParameterKey = ParameterKey::new("waves");
+    /// Voronoi cells per shorter-edge unit.
+    pub const CELL_DENSITY: ParameterKey = ParameterKey::new("cell-density");
+    /// Maximum site displacement within its Voronoi cell.
+    pub const JITTER: ParameterKey = ParameterKey::new("jitter");
+    /// Voronoi cell border thickness measured in cell units.
+    pub const EDGE_WIDTH: ParameterKey = ParameterKey::new("edge-width");
+    /// Contour interval as a fraction of the field range.
+    pub const LINE_SPACING: ParameterKey = ParameterKey::new("line-spacing");
+    /// Contour line width as a fraction of the shorter edge.
+    pub const LINE_WIDTH: ParameterKey = ParameterKey::new("line-width");
 }
 
 #[cfg(test)]

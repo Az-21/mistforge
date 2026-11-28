@@ -1,0 +1,264 @@
+//! Stateless Voronoi cells sampled through a uniform spatial grid.
+//!
+//! One site per grid cell derives from stateless coordinate hashing, and each pixel checks only the surrounding grid cells.
+//! Cell size follows the normalized site density, so previews and exports see the same cells at different pixel densities.
+//! Sites stay inside the middle half of their cell, which makes the three-by-three neighborhood sufficient for every pixel.
+
+use crate::algorithms::algorithm::{Algorithm, AlgorithmIdentifier, RenderOutcome};
+use crate::algorithms::cancel_token::CancelToken;
+use crate::algorithms::canvas::{Canvas, RowOutcome};
+use crate::algorithms::color as color_codec;
+use crate::algorithms::color::LinearRgba;
+use crate::algorithms::hash;
+use crate::algorithms::math;
+use crate::algorithms::parameter_key::keys;
+use crate::algorithms::parameters::{ParameterKind, ParameterSpecification};
+use crate::algorithms::render_request::RenderRequest;
+
+const DEFAULT_DENSITY: u32 = 8;
+const DEFAULT_JITTER: f32 = 0.35;
+const DEFAULT_EDGE_WIDTH: f32 = 0.12;
+const DEFAULT_TINT: LinearRgba = LinearRgba::opaque(0.22, 0.72, 0.55);
+const MINIMUM_DENSITY: u32 = 2;
+const MAXIMUM_DENSITY: u32 = 24;
+const MINIMUM_JITTER: f32 = 0.0;
+const MAXIMUM_JITTER: f32 = 0.5;
+const MAXIMUM_EDGE_WIDTH: f32 = 0.4;
+const HALF: f32 = 0.5;
+const SITE_SALT: u64 = 0x7C_0000;
+const COLOR_SALT: u64 = 0xC0_0000;
+const MINIMUM_INTENSITY: f32 = 0.35;
+const INTENSITY_RANGE: f32 = 0.65;
+const RADIAL_MINIMUM: f32 = 0.7;
+const RADIAL_RANGE: f32 = 0.3;
+const EDGE_DARKEN: f32 = 0.75;
+
+static PARAMETERS: &[ParameterSpecification] = &[
+    ParameterSpecification {
+        key: keys::CELL_DENSITY,
+        label: "Cell Density",
+        description: "Cells across the shorter edge.",
+        group: Some("Structure"),
+        unit: Some("cells"),
+        kind: ParameterKind::Integer {
+            minimum: MINIMUM_DENSITY,
+            maximum: MAXIMUM_DENSITY,
+            default: DEFAULT_DENSITY,
+        },
+    },
+    ParameterSpecification {
+        key: keys::JITTER,
+        label: "Jitter",
+        description: "Site displacement as a fraction of a cell.",
+        group: Some("Structure"),
+        unit: None,
+        kind: ParameterKind::Float {
+            minimum: MINIMUM_JITTER,
+            maximum: MAXIMUM_JITTER,
+            step: 0.05,
+            default: DEFAULT_JITTER,
+        },
+    },
+    ParameterSpecification {
+        key: keys::EDGE_WIDTH,
+        label: "Edge Width",
+        description: "Darkened border thickness in cell units.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Float {
+            minimum: 0.0,
+            maximum: MAXIMUM_EDGE_WIDTH,
+            step: 0.02,
+            default: DEFAULT_EDGE_WIDTH,
+        },
+    },
+    ParameterSpecification {
+        key: keys::TINT,
+        label: "Tint",
+        description: "Base linear color for the cell palette.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_TINT,
+        },
+    },
+];
+
+/// The Voronoi cell generator.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VoronoiCells;
+
+impl Algorithm for VoronoiCells {
+    fn identifier(&self) -> AlgorithmIdentifier {
+        AlgorithmIdentifier::new("voronoi-cells")
+    }
+
+    fn name(&self) -> &'static str {
+        "Voronoi Cells"
+    }
+
+    fn description(&self) -> &'static str {
+        "Seeded cells with tinted interiors and darkened borders."
+    }
+
+    fn parameters(&self) -> &'static [ParameterSpecification] {
+        PARAMETERS
+    }
+
+    fn render(
+        &self,
+        request: &RenderRequest,
+        canvas: &mut Canvas,
+        cancel: &CancelToken,
+    ) -> RenderOutcome {
+        let density = request
+            .parameters
+            .u32(keys::CELL_DENSITY)
+            .unwrap_or(DEFAULT_DENSITY)
+            .clamp(MINIMUM_DENSITY, MAXIMUM_DENSITY);
+        let jitter = request
+            .parameters
+            .f32(keys::JITTER)
+            .unwrap_or(DEFAULT_JITTER)
+            .clamp(MINIMUM_JITTER, MAXIMUM_JITTER);
+        let edge_width = request
+            .parameters
+            .f32(keys::EDGE_WIDTH)
+            .unwrap_or(DEFAULT_EDGE_WIDTH)
+            .clamp(0.0, MAXIMUM_EDGE_WIDTH);
+        let tint = request
+            .parameters
+            .linear_rgba(keys::TINT)
+            .unwrap_or(DEFAULT_TINT);
+        let settings = VoronoiSettings {
+            density: math::f32_from_u32(density),
+            jitter,
+            edge_width,
+        };
+        let seed = request.seed;
+        let domain = request.domain;
+        let size = request.size;
+
+        canvas.map_rows_parallel(|y, row| {
+            if cancel.is_cancelled() {
+                return RowOutcome::Cancel;
+            }
+
+            let v = math::pixel_center_coordinate(y, size.height, domain.height);
+            for (x_index, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = u32::try_from(x_index).unwrap_or(0);
+                let u = math::pixel_center_coordinate(x, size.width, domain.width);
+                let sample = cell_distances(seed, u, v, &settings);
+                let encoded = color_codec::to_rgba8(shade(sample, seed, tint, &settings), x, y);
+
+                for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
+                    *slot = channel;
+                }
+            }
+
+            RowOutcome::Continue
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VoronoiSettings {
+    density: f32,
+    jitter: f32,
+    edge_width: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CellSample {
+    nearest: f32,
+    second: f32,
+    cell_x: i64,
+    cell_y: i64,
+}
+
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "fixed multiply-add order avoids target-dependent fused operations"
+)]
+fn cell_distances(seed: u64, x: f32, y: f32, settings: &VoronoiSettings) -> CellSample {
+    let base_x = math::i64_from_f32(libm::floorf(x * settings.density));
+    let base_y = math::i64_from_f32(libm::floorf(y * settings.density));
+    let mut nearest = f32::INFINITY;
+    let mut second = f32::INFINITY;
+    let mut nearest_x = base_x;
+    let mut nearest_y = base_y;
+    let mut offset_y = -1_i64;
+
+    while offset_y <= 1 {
+        let cell_y = base_y.wrapping_add(offset_y);
+        let mut offset_x = -1_i64;
+        while offset_x <= 1 {
+            let cell_x = base_x.wrapping_add(offset_x);
+            let (site_x, site_y) =
+                site_position(seed, cell_x, cell_y, settings.jitter, settings.density);
+            let delta_x = site_x - x;
+            let delta_y = site_y - y;
+            let distance = (delta_x * delta_x) + (delta_y * delta_y);
+
+            if distance < nearest {
+                second = nearest;
+                nearest = distance;
+                nearest_x = cell_x;
+                nearest_y = cell_y;
+            } else if distance < second {
+                second = distance;
+            }
+
+            offset_x = offset_x.wrapping_add(1);
+        }
+
+        offset_y = offset_y.wrapping_add(1);
+    }
+
+    CellSample {
+        nearest: libm::sqrtf(nearest),
+        second: libm::sqrtf(second),
+        cell_x: nearest_x,
+        cell_y: nearest_y,
+    }
+}
+
+fn site_position(seed: u64, cell_x: i64, cell_y: i64, jitter: f32, density: f32) -> (f32, f32) {
+    let jitter_x = hash::unit_f32(seed, cell_x, cell_y);
+    let jitter_y = hash::unit_f32(seed.wrapping_add(SITE_SALT), cell_x, cell_y);
+    let offset_x = (jitter_x - HALF) * jitter;
+    let offset_y = (jitter_y - HALF) * jitter;
+    let site_x = (math::f32_from_i64(cell_x) + HALF + offset_x) / density;
+    let site_y = (math::f32_from_i64(cell_y) + HALF + offset_y) / density;
+
+    (site_x, site_y)
+}
+
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "fixed multiply-add order avoids target-dependent fused operations"
+)]
+fn shade(
+    sample: CellSample,
+    seed: u64,
+    tint: LinearRgba,
+    settings: &VoronoiSettings,
+) -> LinearRgba {
+    let cell_value = hash::unit_f32(seed.wrapping_add(COLOR_SALT), sample.cell_x, sample.cell_y);
+    let interior = MINIMUM_INTENSITY + (INTENSITY_RANGE * cell_value);
+    let depth = (sample.nearest * settings.density).clamp(0.0, 1.0);
+    let radial = RADIAL_MINIMUM + (RADIAL_RANGE * depth);
+    let border = (sample.second - sample.nearest) * settings.density;
+    let edge = if settings.edge_width > 0.0 {
+        1.0 - math::smoothstep(0.0, settings.edge_width, border)
+    } else {
+        0.0
+    };
+    let intensity = interior * radial * (1.0 - (EDGE_DARKEN * edge));
+
+    LinearRgba::opaque(tint.r * intensity, tint.g * intensity, tint.b * intensity)
+}
+
+#[cfg(test)]
+mod tests;

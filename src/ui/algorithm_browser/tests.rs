@@ -15,7 +15,11 @@ fn entries_follow_registry_order() {
     let actual: Vec<_> = entries.iter().map(|entry| entry.identifier).collect();
 
     assert_eq!(actual, expected);
-    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries.len(),
+        6,
+        "the browser should list all six generators"
+    );
 }
 
 #[test]
