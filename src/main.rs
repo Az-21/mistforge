@@ -49,9 +49,9 @@ fn open_application() {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
 
-        if let Err(error) =
-            gpui_kit::open_window(window_options(cx), cx, |_, cx| cx.new(|_| Shell::new()))
-        {
+        if let Err(error) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+            cx.new(|cx| Shell::new(window, cx))
+        }) {
             tracing::error!(error = ?error, "failed to open the Mistforge window");
         }
     });

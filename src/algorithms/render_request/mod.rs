@@ -9,7 +9,7 @@ use crate::algorithms::parameters::ParameterSet;
 
 /// Requested image size in physical pixels.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct PixelSize {
     /// The image width in pixels.
     pub width: u32,

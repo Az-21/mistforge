@@ -1,45 +1,488 @@
-//! The three-column application shell with a header and a status bar.
+//! The three-column application shell with preview scheduling and a status bar.
 //!
-//! The shell reserves the fixed-width side columns for the algorithm browser
-//! and export panel, keeps the preview column flexible, and owns the status
-//! message region that later milestones fill with preview and export progress.
+//! The shell owns application state, the preview scheduler, the render pools, and the child views.
+//! Parameter, seed, algorithm, and resolution changes all flow through one scheduling path so cancellation and debounce stay consistent.
 
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{FontWeight, Window, div, px};
+use gpui_kit::{
+    AnyElement, ClickEvent, Context, Entity, Render, Subscription, Task, Window, div, px,
+};
 
+use crate::algorithms::algorithm::AlgorithmIdentifier;
+use crate::algorithms::cancel_token::CancelToken;
+use crate::algorithms::hash;
+use crate::algorithms::render_request::RenderRequest;
+use crate::app::app_state::{AppState, RefreshMode, VARIATION_COUNT};
+use crate::app::preview_cache::{
+    PREVIEW_LONG_EDGE, PreviewCache, PreviewKey, preview_request, preview_size_for_export,
+};
+use crate::app::preview_scheduler::{
+    AcceptOutcome, PreviewGeneration, PreviewScheduler, ScheduleDecision, ScheduleTrigger,
+};
+use crate::app::render_pools::RenderPools;
+use crate::export::export_rules::{Resolution, ResolutionPreset};
+use crate::render::cpu_renderer::CpuRenderer;
+use crate::render::renderer::{RenderError, RenderResult, Renderer as _};
+use crate::ui::algorithm_browser::{AlgorithmBrowser, AlgorithmBrowserEvent};
+use crate::ui::parameter_editor::{ParameterEditor, ParameterEditorEvent};
+use crate::ui::preview_upload::preview_render_image;
 use crate::ui::theme::{
-    ACCENT, APP_BACKGROUND, BORDER, HEADER_HEIGHT, PANEL_BACKGROUND, PREVIEW_BACKGROUND,
+    ACCENT, APP_BACKGROUND, BORDER, DANGER, HEADER_HEIGHT, PANEL_BACKGROUND, PREVIEW_BACKGROUND,
     SIDE_COLUMN_MAX_WIDTH, SIDE_COLUMN_MIN_WIDTH, SIDE_COLUMN_WIDTH, SPACING_LG, SPACING_MD,
     SPACING_SM, STATUS_BAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
 };
+use crate::ui::variation_grid::{VariationGrid, VariationGridEvent};
 
 /// The application shell view.
-#[derive(Debug, Default)]
 pub struct Shell {
-    status: String,
+    state: Entity<AppState>,
+    grid: Entity<VariationGrid>,
+    browser: Entity<AlgorithmBrowser>,
+    editor: Entity<ParameterEditor>,
+    seed_input: Entity<InputState>,
+    renderer: CpuRenderer,
+    pools: Option<Arc<RenderPools>>,
+    scheduler: PreviewScheduler,
+    cache: PreviewCache,
+    debounce_task: Option<Task<()>>,
+    pending_seed_text: Option<String>,
+    seed_error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl fmt::Debug for Shell {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Shell")
+            .field("generation", &self.scheduler.generation())
+            .field("in_flight", &self.scheduler.is_in_flight())
+            .field("debounce_scheduled", &self.debounce_task.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Shell {
-    /// Creates a shell with an empty status message.
+    /// Creates the shell, its child views, and its render pools.
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let resolution = Resolution::default();
+        let base_seed = default_seed();
+        let state = cx.new(|_| AppState::new(base_seed, resolution));
+        let grid = cx.new(|cx| VariationGrid::new(base_seed, cx));
+        let selected = state.read(cx).selected_algorithm();
+        let browser = cx.new(|cx| AlgorithmBrowser::new(selected, cx));
+        let editor = cx.new(|cx| ParameterEditor::new(state.clone(), window, cx));
+        let seed_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(base_seed.to_string())
+                .submit_on_enter(true)
+        });
+
+        let pools = match RenderPools::new() {
+            Ok(pools) => Some(Arc::new(pools)),
+            Err(error) => {
+                tracing::warn!(%error, "preview renders will use rayon's global pool");
+                None
+            }
+        };
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe(
+            &browser,
+            |shell, _, event: &AlgorithmBrowserEvent, cx| match event {
+                AlgorithmBrowserEvent::Selected(identifier) => {
+                    shell.on_algorithm_selected(*identifier, cx);
+                }
+            },
+        ));
+        subscriptions.push(
+            cx.subscribe(
+                &grid,
+                |shell, _, event: &VariationGridEvent, cx| match event {
+                    VariationGridEvent::Selected(index) => shell.on_tile_selected(*index, cx),
+                    VariationGridEvent::RerollRequested => shell.reroll(cx),
+                    VariationGridEvent::ExportRequested => {
+                        shell.set_status("Export arrives in the next milestone.", cx);
+                    }
+                },
+            ),
+        );
+        subscriptions.push(
+            cx.subscribe(
+                &editor,
+                |shell, _, event: &ParameterEditorEvent, cx| match event {
+                    ParameterEditorEvent::Changed => {
+                        shell.schedule(ScheduleTrigger::ParameterEdit, cx);
+                    }
+                },
+            ),
+        );
+        subscriptions.push(cx.subscribe(
+            &seed_input,
+            |shell, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => shell.commit_seed(cx),
+                _ => {}
+            },
+        ));
+
+        let mut shell = Self {
+            state,
+            grid,
+            browser,
+            editor,
+            seed_input,
+            renderer: CpuRenderer::new(),
+            pools,
+            scheduler: PreviewScheduler::new(),
+            cache: PreviewCache::new(VARIATION_COUNT.saturating_mul(2)),
+            debounce_task: None,
+            pending_seed_text: None,
+            seed_error: None,
+            _subscriptions: subscriptions,
+        };
+        shell.schedule(ScheduleTrigger::RefreshRequested, cx);
+        shell
+    }
+
+    /// Returns the status text currently shown in the bottom bar.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn status(&self, cx: &gpui_kit::App) -> String {
+        self.state.read(cx).status().to_owned()
     }
 
-    /// Returns the current status message.
-    #[must_use]
-    pub fn status(&self) -> &str {
-        &self.status
+    fn on_algorithm_selected(
+        &mut self,
+        identifier: AlgorithmIdentifier,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let changed = self.state.update(cx, |state, cx| {
+            let changed = state.select_algorithm(identifier);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if !changed {
+            return;
+        }
+
+        let seed = self.state.read(cx).base_seed();
+        self.grid
+            .update(cx, |grid, cx| grid.set_base_seed(seed, cx));
+        self.editor.update(cx, |_editor, cx| cx.notify());
+        self.schedule(ScheduleTrigger::AlgorithmSelection, cx);
     }
 
-    /// Replaces the status message shown in the bottom bar.
-    pub fn set_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
+    fn on_tile_selected(&self, index: usize, cx: &mut Context<'_, Self>) {
+        self.state.update(cx, |state, cx| {
+            if state.select_tile(Some(index)) {
+                cx.notify();
+            }
+        });
+        cx.notify();
     }
 
-    fn header() -> impl IntoElement {
+    fn commit_seed(&mut self, cx: &mut Context<'_, Self>) {
+        let text = self.seed_input.read(cx).value();
+        let Ok(seed) = parse_seed(text.as_ref()) else {
+            self.seed_error = Some(seed_error_message().to_owned());
+            cx.notify();
+            return;
+        };
+
+        self.seed_error = None;
+        let previous = self.state.read(cx).base_seed();
+        if previous == seed {
+            return;
+        }
+
+        self.state.update(cx, |state, cx| {
+            state.commit_base_seed(seed);
+            cx.notify();
+        });
+        self.grid
+            .update(cx, |grid, cx| grid.set_base_seed(seed, cx));
+        self.schedule(ScheduleTrigger::SeedCommit, cx);
+    }
+
+    fn reroll(&mut self, cx: &mut Context<'_, Self>) {
+        let seed = seed_from_clock();
+        self.seed_error = None;
+        self.state.update(cx, |state, cx| {
+            state.reroll(seed);
+            cx.notify();
+        });
+        self.grid
+            .update(cx, |grid, cx| grid.set_base_seed(seed, cx));
+        self.pending_seed_text = Some(seed.to_string());
+        self.schedule(ScheduleTrigger::Reroll, cx);
+    }
+
+    fn set_refresh_mode(&mut self, mode: RefreshMode, cx: &mut Context<'_, Self>) {
+        if self.state.read(cx).refresh_mode() == mode {
+            return;
+        }
+
+        self.state.update(cx, |state, cx| {
+            state.set_refresh_mode(mode);
+            cx.notify();
+        });
+        self.schedule(ScheduleTrigger::RefreshModeChange, cx);
+    }
+
+    fn set_resolution(&mut self, resolution: Resolution, cx: &mut Context<'_, Self>) {
+        if self.state.read(cx).resolution() == resolution {
+            return;
+        }
+
+        self.state.update(cx, |state, cx| {
+            state.set_resolution(resolution);
+            cx.notify();
+        });
+        self.schedule(ScheduleTrigger::ResolutionChange, cx);
+    }
+
+    fn schedule(&mut self, trigger: ScheduleTrigger, cx: &mut Context<'_, Self>) {
+        let mode = self.state.read(cx).refresh_mode();
+        let now = Instant::now();
+
+        match self.scheduler.handle_trigger(trigger, mode, now) {
+            ScheduleDecision::Start(generation) => {
+                self.debounce_task = None;
+                self.start_generation(&generation, cx);
+            }
+            ScheduleDecision::Debounce { deadline } => {
+                self.schedule_debounce(deadline, cx);
+            }
+            ScheduleDecision::Suppressed => {
+                self.set_status("Manual refresh is on.", cx);
+            }
+        }
+    }
+
+    fn schedule_debounce(&mut self, deadline: Instant, cx: &Context<'_, Self>) {
+        let delay = deadline.saturating_duration_since(Instant::now());
+        let task = cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(delay).await;
+            let _update_result = weak.update(cx, |shell, cx| {
+                if let Some(generation) = shell.scheduler.poll(Instant::now()) {
+                    shell.start_generation(&generation, cx);
+                }
+            });
+        });
+        self.debounce_task = Some(task);
+    }
+
+    fn start_generation(&mut self, generation: &PreviewGeneration, cx: &mut Context<'_, Self>) {
+        let state = self.state.read(cx).clone();
+        let algorithm = state.selected_algorithm();
+        let base_seed = state.base_seed();
+        let resolution = state.resolution();
+        let parameters = state.parameters().clone();
+
+        let mut keys = Vec::with_capacity(VARIATION_COUNT);
+        let mut requests: Vec<Option<RenderRequest>> = Vec::with_capacity(VARIATION_COUNT);
+        for index in 0..VARIATION_COUNT {
+            let index_u32 = u32::try_from(index).unwrap_or(0);
+            let seed = hash::variation_seed(base_seed, index_u32);
+            keys.push(PreviewKey::new(algorithm, seed, &parameters, resolution));
+            requests.push(preview_request(
+                algorithm,
+                base_seed,
+                index,
+                &parameters,
+                resolution,
+            ));
+        }
+        self.cache.retain(&keys);
+
+        self.grid.update(cx, |grid, cx| {
+            grid.set_base_seed(base_seed, cx);
+            grid.begin_generation(cx);
+        });
+
+        let mut completed = 0;
+        for (index, (key, request)) in keys.iter().zip(requests).enumerate() {
+            if let Some(image) = self.cache.get(*key) {
+                let upload = preview_render_image(image.size.width, image.size.height, &image.rgba);
+                match upload {
+                    Some(render_image) => {
+                        self.grid.update(cx, |grid, cx| {
+                            grid.set_tile_image(index, Arc::new(render_image), cx);
+                        });
+                    }
+                    None => {
+                        self.grid.update(cx, |grid, cx| {
+                            grid.set_tile_error(index, "Preview buffer mismatch", cx);
+                        });
+                    }
+                }
+                if let AcceptOutcome::Accepted {
+                    completed: count, ..
+                } = self.scheduler.accept(generation.generation, index)
+                {
+                    completed = count;
+                }
+                continue;
+            }
+
+            let Some(request) = request else {
+                self.grid.update(cx, |grid, cx| {
+                    grid.set_tile_error(index, "Preview size unavailable", cx);
+                });
+                if let AcceptOutcome::Accepted {
+                    completed: count, ..
+                } = self.scheduler.accept(generation.generation, index)
+                {
+                    completed = count;
+                }
+                continue;
+            };
+
+            self.spawn_preview(
+                generation.generation,
+                generation.cancel.clone(),
+                index,
+                *key,
+                request,
+                cx,
+            );
+        }
+
+        self.set_status(
+            format!("{completed} of {VARIATION_COUNT} previews ready"),
+            cx,
+        );
+    }
+
+    fn spawn_preview(
+        &self,
+        generation: u64,
+        cancel: CancelToken,
+        index: usize,
+        key: PreviewKey,
+        request: RenderRequest,
+        cx: &Context<'_, Self>,
+    ) {
+        let renderer = self.renderer;
+        let pools = self.pools.clone();
+        let task = cx.spawn(async move |weak, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match pools {
+                        Some(pools) => pools
+                            .preview()
+                            .install(|| renderer.render(&request, &cancel)),
+                        None => renderer.render(&request, &cancel),
+                    }
+                })
+                .await;
+
+            let _update_result = weak.update(cx, |shell, cx| {
+                shell.finish_tile(generation, index, key, result, cx);
+            });
+        });
+        task.detach();
+    }
+
+    fn finish_tile(
+        &mut self,
+        generation: u64,
+        index: usize,
+        key: PreviewKey,
+        result: Result<RenderResult, RenderError>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let AcceptOutcome::Accepted { completed, total } = self.scheduler.accept(generation, index)
+        else {
+            return;
+        };
+
+        match result {
+            Ok(RenderResult::Completed(image)) => {
+                let upload = preview_render_image(image.size.width, image.size.height, &image.rgba);
+                self.cache.insert(key, Arc::new(image));
+                match upload {
+                    Some(render_image) => {
+                        self.grid.update(cx, |grid, cx| {
+                            grid.set_tile_image(index, Arc::new(render_image), cx);
+                        });
+                    }
+                    None => {
+                        self.grid.update(cx, |grid, cx| {
+                            grid.set_tile_error(index, "Preview buffer mismatch", cx);
+                        });
+                    }
+                }
+            }
+            Ok(RenderResult::Cancelled) => {
+                self.grid.update(cx, |grid, cx| {
+                    grid.set_tile_error(index, "Preview cancelled", cx);
+                });
+            }
+            Err(error) => {
+                self.grid.update(cx, |grid, cx| {
+                    grid.set_tile_error(index, error.to_string(), cx);
+                });
+            }
+        }
+
+        self.set_status(format!("{completed} of {total} previews ready"), cx);
+    }
+
+    fn set_status(&self, status: impl Into<String>, cx: &mut Context<'_, Self>) {
+        let status = status.into();
+        self.state.update(cx, |state, cx| {
+            state.set_status(status);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn header(&self, context: &Context<'_, Self>) -> AnyElement {
+        let mode = self.state.read(context).refresh_mode();
+        let reroll = context.listener(|shell, _: &ClickEvent, _, cx| shell.reroll(cx));
+        let refresh = context.listener(|shell, _: &ClickEvent, _, cx| {
+            shell.schedule(ScheduleTrigger::RefreshRequested, cx);
+        });
+        let auto = context.listener(|shell, _: &ClickEvent, _, cx| {
+            shell.set_refresh_mode(RefreshMode::Auto, cx);
+        });
+        let manual = context.listener(|shell, _: &ClickEvent, _, cx| {
+            shell.set_refresh_mode(RefreshMode::Manual, cx);
+        });
+
+        let auto_button = Button::new("refresh-auto").label("Auto").on_click(auto);
+        let manual_button = Button::new("refresh-manual")
+            .label("Manual")
+            .on_click(manual);
+        let auto_button = if mode == RefreshMode::Auto {
+            auto_button.primary()
+        } else {
+            auto_button
+        };
+        let manual_button = if mode == RefreshMode::Manual {
+            manual_button.primary()
+        } else {
+            manual_button
+        };
+        let seed_error = self.seed_error.as_ref().map_or_else(
+            || div().into_any_element(),
+            |error| {
+                Label::new(error.clone())
+                    .text_color(DANGER)
+                    .into_any_element()
+            },
+        );
+
         h_flex()
             .h(HEADER_HEIGHT)
             .w_full()
@@ -52,7 +495,7 @@ impl Shell {
             .border_color(BORDER)
             .child(
                 Label::new("Mistforge")
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(gpui_kit::FontWeight::BOLD)
                     .text_color(TEXT_PRIMARY),
             )
             .child(div().flex_1())
@@ -61,13 +504,17 @@ impl Shell {
                     .items_center()
                     .gap(SPACING_SM)
                     .child(Label::new("Seed").text_color(TEXT_MUTED))
-                    .child(control_placeholder("seed-placeholder", "Pending"))
-                    .child(control_placeholder("auto-placeholder", "Auto"))
-                    .child(control_placeholder("reroll-placeholder", "Reroll")),
+                    .child(div().w(px(168.0)).child(Input::new(&self.seed_input)))
+                    .child(Button::new("reroll").label("Reroll").on_click(reroll))
+                    .child(auto_button)
+                    .child(manual_button)
+                    .child(Button::new("refresh").label("Refresh").on_click(refresh)),
             )
+            .child(seed_error)
+            .into_any_element()
     }
 
-    fn algorithm_column() -> impl IntoElement {
+    fn algorithm_column(&self) -> AnyElement {
         v_flex()
             .w(SIDE_COLUMN_WIDTH)
             .min_w(SIDE_COLUMN_MIN_WIDTH)
@@ -77,22 +524,51 @@ impl Shell {
             .bg(PANEL_BACKGROUND)
             .border_r_1()
             .border_color(BORDER)
-            .child(section_heading("Algorithms"))
-            .child(div().flex_1())
+            .child(div().h(px(280.0)).flex_none().child(self.browser.clone()))
+            .child(div().flex_1().min_h(px(0.0)).child(self.editor.clone()))
+            .into_any_element()
     }
 
-    fn preview_column() -> impl IntoElement {
+    fn preview_column(&self) -> AnyElement {
         v_flex()
             .flex_1()
             .min_w(px(0.0))
             .h_full()
-            .items_center()
-            .justify_center()
             .bg(PREVIEW_BACKGROUND)
-            .child(Label::new("Variation grid").text_color(TEXT_MUTED))
+            .child(self.grid.clone())
+            .into_any_element()
     }
 
-    fn export_column() -> impl IntoElement {
+    fn export_column(&self, context: &Context<'_, Self>) -> AnyElement {
+        let state = self.state.read(context).clone();
+        let current = state.resolution();
+        let mut presets: Vec<AnyElement> = Vec::new();
+        for preset in ResolutionPreset::ALL {
+            let resolution = Resolution::preset(preset);
+            let listener = context.listener(move |shell, _: &ClickEvent, _, cx| {
+                shell.set_resolution(resolution, cx);
+            });
+            let button = Button::new(preset.label())
+                .label(preset.label())
+                .on_click(listener);
+            let button = if current == resolution {
+                button.primary()
+            } else {
+                button
+            };
+            presets.push(button.into_any_element());
+        }
+
+        let selection = match state.selected_tile() {
+            Some(index) => format!(
+                "Selected: tile {} of {VARIATION_COUNT}",
+                index.saturating_add(1)
+            ),
+            None => "No tile selected".to_owned(),
+        };
+        let size = state.export_size();
+        let preview = preview_size_for_export(size);
+
         v_flex()
             .w(SIDE_COLUMN_WIDTH)
             .min_w(SIDE_COLUMN_MIN_WIDTH)
@@ -103,10 +579,36 @@ impl Shell {
             .border_l_1()
             .border_color(BORDER)
             .child(section_heading("Export"))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(SPACING_MD)
+                    .p(SPACING_LG)
+                    .child(Label::new("Resolution").text_color(TEXT_MUTED))
+                    .child(v_flex().w_full().gap(SPACING_SM).children(presets))
+                    .child(
+                        Label::new(format!("{} x {}", size.width, size.height))
+                            .text_color(TEXT_MUTED),
+                    )
+                    .child(
+                        Label::new(format!(
+                            "Preview: {} x {} (long edge {PREVIEW_LONG_EDGE})",
+                            preview.width, preview.height
+                        ))
+                        .text_color(TEXT_MUTED),
+                    )
+                    .child(Label::new(selection).text_color(TEXT_PRIMARY))
+                    .child(Label::new("Format: PNG").text_color(TEXT_MUTED))
+                    .child(
+                        Label::new("Single-variation export arrives in the next milestone.")
+                            .text_color(ACCENT),
+                    ),
+            )
             .child(div().flex_1())
+            .into_any_element()
     }
 
-    fn status_bar(&self) -> impl IntoElement {
+    fn status_bar(&self, context: &Context<'_, Self>) -> AnyElement {
         h_flex()
             .h(STATUS_BAR_HEIGHT)
             .w_full()
@@ -116,35 +618,37 @@ impl Shell {
             .bg(PANEL_BACKGROUND)
             .border_t_1()
             .border_color(BORDER)
-            .child(Label::new(self.status.clone()).text_color(TEXT_MUTED))
+            .child(Label::new(self.state.read(context).status().to_owned()).text_color(TEXT_MUTED))
+            .into_any_element()
     }
 }
 
 impl Render for Shell {
-    fn render(
-        &mut self,
-        _window: &mut Window,
-        _context: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, context: &mut Context<'_, Self>) -> impl IntoElement {
+        if let Some(text) = self.pending_seed_text.take() {
+            self.seed_input
+                .update(context, |input, cx| input.set_value(text, window, cx));
+        }
+
         v_flex()
             .size_full()
             .bg(APP_BACKGROUND)
             .text_color(TEXT_PRIMARY)
-            .child(Self::header())
+            .child(self.header(context))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .child(Self::algorithm_column())
-                    .child(Self::preview_column())
-                    .child(Self::export_column()),
+                    .child(self.algorithm_column())
+                    .child(self.preview_column())
+                    .child(self.export_column(context)),
             )
-            .child(self.status_bar())
+            .child(self.status_bar(context))
     }
 }
 
-fn section_heading(title: &'static str) -> impl IntoElement {
+fn section_heading(title: &'static str) -> AnyElement {
     div()
         .px(SPACING_LG)
         .py(SPACING_MD)
@@ -152,24 +656,32 @@ fn section_heading(title: &'static str) -> impl IntoElement {
         .border_color(BORDER)
         .child(
             Label::new(title)
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(TEXT_PRIMARY),
         )
+        .into_any_element()
 }
 
-fn control_placeholder(id: &'static str, label: &'static str) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(28.0))
-        .px(SPACING_SM)
-        .flex()
-        .items_center()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(BORDER)
-        .bg(PREVIEW_BACKGROUND)
-        .text_color(ACCENT)
-        .child(Label::new(label).text_color(TEXT_MUTED))
+fn parse_seed(text: &str) -> Result<u64, &'static str> {
+    text.trim()
+        .parse::<u64>()
+        .map_err(|_error| seed_error_message())
+}
+
+fn seed_error_message() -> &'static str {
+    "Enter a whole number from 0 to 18446744073709551615."
+}
+
+fn default_seed() -> u64 {
+    seed_from_clock()
+}
+
+fn seed_from_clock() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+
+    u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0)
 }
 
 #[cfg(test)]
