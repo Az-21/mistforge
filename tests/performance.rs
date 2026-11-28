@@ -7,7 +7,7 @@
 //! - Parameter edit to updated grid: under 1.2 seconds including debounce.
 //! - Light preview during a 4K export: under 250 ms.
 //! - 4K export, light algorithm: under 5 seconds including PNG encoding.
-//! - 4K export, domain warp or Voronoi: under 12 seconds including PNG encoding.
+//! - 4K export, heavy generator: under 12 seconds including PNG encoding.
 //! - Idle interface: 60 fps with no background rendering.
 //! - Resident memory: under 300 MB during a 4K export.
 //!
@@ -222,14 +222,15 @@ fn measure_preview_latency_during_export() {
     });
 }
 
-// Targets: a light 4K export under 5 seconds and a domain-warp or Voronoi 4K export under 12 seconds, each including PNG encoding.
+// Targets: a light 4K export under 5 seconds and a heavy 4K export under 12 seconds, each including PNG encoding.
 #[test]
 #[ignore = "release-mode performance measurement"]
 fn measure_4k_exports_with_png_encoding() {
     let pools = RenderPools::new().expect("the render pools should build");
     let directory = TempDir::new().expect("a temporary export directory should exist");
 
-    for identifier in ["contour-lines", "domain-warp", "voronoi-cells"] {
+    for &algorithm in registry::algorithms() {
+        let identifier = algorithm.identifier().as_str();
         let request = export_request_for(identifier);
         let metadata = ExportMetadata::new(&request);
         let render_started = Instant::now();

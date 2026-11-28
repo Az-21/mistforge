@@ -8,7 +8,9 @@ use super::{algorithms, find};
 use crate::algorithms::algorithm::{Algorithm, AlgorithmIdentifier, RenderOutcome};
 use crate::algorithms::cancel_token::CancelToken;
 use crate::algorithms::canvas::Canvas;
-use crate::algorithms::parameters::{ParameterKind, ParameterSet};
+use crate::algorithms::color::LinearRgba;
+use crate::algorithms::parameter_key::keys;
+use crate::algorithms::parameters::{ParameterKind, ParameterSet, ParameterValue};
 use crate::algorithms::render_request::{DomainExtent, PixelSize, RenderRequest};
 use crate::algorithms::test_support::{buffers_match, structural_similarity};
 
@@ -79,18 +81,56 @@ fn registry_lookup_finds_every_algorithm() {
 }
 
 #[test]
-fn registry_contains_four_generators() {
+fn semantic_color_slots_affect_every_generator() {
+    let test_color = LinearRgba::opaque(1.0, 0.0, 1.0);
+
+    for &algorithm in algorithms() {
+        let base = request_for(
+            algorithm,
+            71,
+            PixelSize::new(48, 27),
+            PixelSize::new(1920, 1080),
+        );
+        let base_render = render_in_pool(algorithm, &base, 1);
+
+        for key in [keys::PRIMARY, keys::SECONDARY, keys::ACCENT] {
+            if base.parameters.value(key).is_none() {
+                continue;
+            }
+            let mut changed = base.clone();
+            assert!(
+                changed
+                    .parameters
+                    .set_value(key, ParameterValue::Color(test_color)),
+                "the color slot should accept a test color"
+            );
+            let changed_render = render_in_pool(algorithm, &changed, 1);
+
+            assert!(
+                !buffers_match(&base_render, &changed_render),
+                "{} should react to {}",
+                algorithm.identifier(),
+                key
+            );
+        }
+    }
+}
+
+#[test]
+fn registry_contains_six_generators() {
     let expected = [
         "ridged-fractal",
         "domain-warp",
         "voronoi-cells",
         "contour-lines",
+        "truchet-tiles",
+        "halftone-screen",
     ];
 
     assert_eq!(
         algorithms().len(),
         expected.len(),
-        "the registry should contain four generators"
+        "the registry should contain six generators"
     );
     for identifier in expected {
         assert!(
@@ -253,7 +293,7 @@ fn threshold_for(identifier: AlgorithmIdentifier) -> f32 {
     match identifier.as_str() {
         "ridged-fractal" | "domain-warp" => 0.82,
         "voronoi-cells" => 0.88,
-        "contour-lines" => 0.85,
+        "contour-lines" | "truchet-tiles" => 0.85,
         _ => 0.80,
     }
 }

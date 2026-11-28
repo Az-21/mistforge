@@ -37,6 +37,31 @@ fn transfer_function_is_monotonic() {
 }
 
 #[test]
+fn color_mixing_interpolates_and_forces_opaque() {
+    let low = LinearRgba::opaque(0.1, 0.2, 0.3);
+    let high = LinearRgba::opaque(0.9, 0.8, 0.7);
+
+    assert_eq!(low.mix(high, 0.0), low);
+    assert_eq!(low.mix(high, 1.0), high);
+    let middle = low.mix(high, 0.5);
+    assert!((middle.r - 0.5).abs() < f32::EPSILON);
+    assert!((middle.g - 0.5).abs() < f32::EPSILON);
+    assert!((middle.b - 0.5).abs() < f32::EPSILON);
+    assert!((middle.a - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn color_scaling_preserves_alpha() {
+    let color = LinearRgba::new(0.4, 0.6, 0.8, 1.0);
+    let scaled = color.scaled(0.5);
+
+    assert!((scaled.r - 0.2).abs() < f32::EPSILON);
+    assert!((scaled.g - 0.3).abs() < f32::EPSILON);
+    assert!((scaled.b - 0.4).abs() < f32::EPSILON);
+    assert!((scaled.a - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
 fn bayer_thresholds_cover_the_matrix_once() {
     let mut seen = Vec::new();
     for y in 0..8_u32 {

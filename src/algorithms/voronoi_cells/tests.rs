@@ -1,14 +1,15 @@
 //! Voronoi determinism, grid-acceleration, bounds, and size tests.
 
 use super::{
-    CellSample, DEFAULT_TINT, MAXIMUM_EDGE_WIDTH, VoronoiCells, VoronoiSettings, settings_for,
-    shade, site_position,
+    CellSample, DEFAULT_BORDER, DEFAULT_CELL_HIGH, DEFAULT_CELL_LOW, MAXIMUM_EDGE_WIDTH,
+    VoronoiCells, VoronoiSettings, settings_for, shade, site_position,
 };
 use crate::algorithms::algorithm::{Algorithm as _, RenderOutcome};
 use crate::algorithms::cancel_token::CancelToken;
 use crate::algorithms::canvas::Canvas;
 use crate::algorithms::color as color_codec;
 use crate::algorithms::math;
+use crate::algorithms::palette::ColorPair;
 use crate::algorithms::parameter_key::keys;
 use crate::algorithms::parameters::{ParameterSet, ParameterValue};
 use crate::algorithms::render_request::{DomainExtent, PixelSize, RenderRequest};
@@ -96,10 +97,20 @@ fn brute_cell_distances(
 
 fn brute_render(request: &RenderRequest) -> Vec<u8> {
     let settings = settings_for(request);
-    let tint = request
+    let palette = ColorPair::new(
+        request
+            .parameters
+            .linear_rgba(keys::PRIMARY)
+            .unwrap_or(DEFAULT_CELL_LOW),
+        request
+            .parameters
+            .linear_rgba(keys::SECONDARY)
+            .unwrap_or(DEFAULT_CELL_HIGH),
+    );
+    let border = request
         .parameters
-        .linear_rgba(keys::TINT)
-        .unwrap_or(DEFAULT_TINT);
+        .linear_rgba(keys::ACCENT)
+        .unwrap_or(DEFAULT_BORDER);
     let size = request.size;
     let domain = request.domain;
     let seed = request.seed;
@@ -112,7 +123,8 @@ fn brute_render(request: &RenderRequest) -> Vec<u8> {
             let x = u32::try_from(x_index).unwrap_or(0);
             let u = math::pixel_center_coordinate(x, size.width, domain.width);
             let sample = brute_cell_distances(seed, u, v, &settings, domain);
-            let encoded = color_codec::to_rgba8(shade(sample, seed, tint, &settings), x, y);
+            let encoded =
+                color_codec::to_rgba8(shade(sample, seed, palette, border, &settings), x, y);
 
             for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
                 *slot = channel;

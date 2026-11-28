@@ -67,7 +67,7 @@ const CHOICE: ParameterSpecification = ParameterSpecification {
 };
 
 const COLOR: ParameterSpecification = ParameterSpecification {
-    key: keys::TINT,
+    key: keys::PRIMARY,
     label: "Tint",
     description: "A color control.",
     group: None,

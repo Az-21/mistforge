@@ -10,6 +10,7 @@ use crate::algorithms::color as color_codec;
 use crate::algorithms::color::LinearRgba;
 use crate::algorithms::math;
 use crate::algorithms::noise;
+use crate::algorithms::palette::ColorPair;
 use crate::algorithms::parameter_key::keys;
 use crate::algorithms::parameters::{ParameterKind, ParameterSpecification};
 use crate::algorithms::render_request::RenderRequest;
@@ -17,7 +18,9 @@ use crate::algorithms::render_request::RenderRequest;
 const DEFAULT_FREQUENCY: f32 = 3.0;
 const DEFAULT_LINE_SPACING: f32 = 0.08;
 const DEFAULT_LINE_WIDTH: f32 = 0.002;
-const DEFAULT_TINT: LinearRgba = LinearRgba::opaque(0.35, 0.72, 0.9);
+const DEFAULT_GROUND: LinearRgba = LinearRgba::opaque(0.05, 0.08, 0.16);
+const DEFAULT_HIGHLAND: LinearRgba = LinearRgba::opaque(0.45, 0.66, 0.9);
+const DEFAULT_CONTOUR: LinearRgba = LinearRgba::opaque(0.95, 0.98, 1.0);
 const MINIMUM_LINE_SPACING: f32 = 0.02;
 const MAXIMUM_LINE_SPACING: f32 = 0.3;
 const MINIMUM_LINE_WIDTH: f32 = 0.001;
@@ -25,8 +28,6 @@ const MAXIMUM_LINE_WIDTH: f32 = 0.01;
 const GRADIENT_STEP: f32 = 0.01;
 const MINIMUM_GRADIENT: f32 = 0.000_1;
 const HALF: f32 = 0.5;
-const BASE_MINIMUM: f32 = 0.06;
-const BASE_RANGE: f32 = 0.34;
 
 static PARAMETERS: &[ParameterSpecification] = &[
     ParameterSpecification {
@@ -69,13 +70,33 @@ static PARAMETERS: &[ParameterSpecification] = &[
         },
     },
     ParameterSpecification {
-        key: keys::TINT,
-        label: "Tint",
-        description: "Base linear color for the contour palette.",
+        key: keys::PRIMARY,
+        label: "Ground",
+        description: "Color at the lowest elevation.",
         group: Some("Color"),
         unit: None,
         kind: ParameterKind::Color {
-            default: DEFAULT_TINT,
+            default: DEFAULT_GROUND,
+        },
+    },
+    ParameterSpecification {
+        key: keys::SECONDARY,
+        label: "Highland",
+        description: "Color at the highest elevation.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_HIGHLAND,
+        },
+    },
+    ParameterSpecification {
+        key: keys::ACCENT,
+        label: "Contour",
+        description: "Color for the contour lines.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_CONTOUR,
         },
     },
 ];
@@ -122,10 +143,20 @@ impl Algorithm for ContourLines {
             .f32(keys::LINE_WIDTH)
             .unwrap_or(DEFAULT_LINE_WIDTH)
             .clamp(MINIMUM_LINE_WIDTH, MAXIMUM_LINE_WIDTH);
-        let tint = request
+        let palette = ColorPair::new(
+            request
+                .parameters
+                .linear_rgba(keys::PRIMARY)
+                .unwrap_or(DEFAULT_GROUND),
+            request
+                .parameters
+                .linear_rgba(keys::SECONDARY)
+                .unwrap_or(DEFAULT_HIGHLAND),
+        );
+        let contour_color = request
             .parameters
-            .linear_rgba(keys::TINT)
-            .unwrap_or(DEFAULT_TINT);
+            .linear_rgba(keys::ACCENT)
+            .unwrap_or(DEFAULT_CONTOUR);
         let seed = request.seed;
         let domain = request.domain;
         let size = request.size;
@@ -151,7 +182,7 @@ impl Algorithm for ContourLines {
                     .copied()
                     .unwrap_or_else(|| math::pixel_center_coordinate(x, size.width, domain.width));
                 let value = contour(seed, u, v, &settings);
-                let encoded = color_codec::to_rgba8(shade(value, tint), x, y);
+                let encoded = color_codec::to_rgba8(shade(value, palette, contour_color), x, y);
 
                 for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
                     *slot = channel;
@@ -205,15 +236,10 @@ fn contour(seed: u64, x: f32, y: f32, settings: &ContourSettings) -> ContourSamp
     ContourSample { height, coverage }
 }
 
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "fixed multiply-add order avoids target-dependent fused operations"
-)]
-fn shade(sample: ContourSample, tint: LinearRgba) -> LinearRgba {
-    let background = BASE_MINIMUM + (BASE_RANGE * sample.height.clamp(0.0, 1.0));
-    let intensity = background + (sample.coverage * (1.0 - background));
+fn shade(sample: ContourSample, palette: ColorPair, contour_color: LinearRgba) -> LinearRgba {
+    let ground = palette.mix(sample.height.clamp(0.0, 1.0));
 
-    LinearRgba::opaque(tint.r * intensity, tint.g * intensity, tint.b * intensity)
+    ground.mix(contour_color, sample.coverage)
 }
 
 #[cfg(test)]

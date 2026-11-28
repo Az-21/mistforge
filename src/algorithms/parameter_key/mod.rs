@@ -48,8 +48,12 @@ pub mod keys {
     pub const WARP_STRENGTH: ParameterKey = ParameterKey::new("warp-strength");
     /// Number of warp passes applied before the final field.
     pub const WARP_PASSES: ParameterKey = ParameterKey::new("warp-passes");
-    /// Base linear color used to tint the output.
-    pub const TINT: ParameterKey = ParameterKey::new("tint");
+    /// Primary semantic color, such as ground, paper, or valley.
+    pub const PRIMARY: ParameterKey = ParameterKey::new("primary");
+    /// Secondary semantic color, such as highland, ink, or crest.
+    pub const SECONDARY: ParameterKey = ParameterKey::new("secondary");
+    /// Accent semantic color, such as a border or contour line.
+    pub const ACCENT: ParameterKey = ParameterKey::new("accent");
     /// Voronoi cells per shorter-edge unit.
     pub const CELL_DENSITY: ParameterKey = ParameterKey::new("cell-density");
     /// Maximum site displacement within its Voronoi cell.
@@ -60,6 +64,14 @@ pub mod keys {
     pub const LINE_SPACING: ParameterKey = ParameterKey::new("line-spacing");
     /// Contour line width as a fraction of the shorter edge.
     pub const LINE_WIDTH: ParameterKey = ParameterKey::new("line-width");
+    /// Tiling cells across the shorter edge.
+    pub const TILE_DENSITY: ParameterKey = ParameterKey::new("tile-density");
+    /// Rotation of a halftone screen in degrees.
+    pub const SCREEN_ANGLE: ParameterKey = ParameterKey::new("screen-angle");
+    /// Dot radius as a fraction of the screen cell.
+    pub const DOT_SCALE: ParameterKey = ParameterKey::new("dot-scale");
+    /// Swaps the foreground and background tones.
+    pub const INVERT: ParameterKey = ParameterKey::new("invert");
 }
 
 #[cfg(test)]

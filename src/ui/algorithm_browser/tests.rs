@@ -17,8 +17,8 @@ fn entries_follow_registry_order() {
     assert_eq!(actual, expected);
     assert_eq!(
         entries.len(),
-        4,
-        "the browser should list all four generators"
+        6,
+        "the browser should list all six generators"
     );
 }
 

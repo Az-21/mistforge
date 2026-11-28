@@ -10,6 +10,7 @@ use crate::algorithms::color as color_codec;
 use crate::algorithms::color::LinearRgba;
 use crate::algorithms::math;
 use crate::algorithms::noise;
+use crate::algorithms::palette::ColorPair;
 use crate::algorithms::parameter_key::keys;
 use crate::algorithms::parameters::{ParameterKind, ParameterSpecification};
 use crate::algorithms::render_request::RenderRequest;
@@ -18,12 +19,11 @@ const DEFAULT_FREQUENCY: f32 = 4.0;
 const DEFAULT_OCTAVES: u32 = 5;
 const DEFAULT_LACUNARITY: f32 = 2.0;
 const DEFAULT_GAIN: f32 = 0.5;
-const DEFAULT_TINT: LinearRgba = LinearRgba::opaque(0.88, 0.42, 0.16);
+const DEFAULT_VALLEY: LinearRgba = LinearRgba::opaque(0.1, 0.04, 0.02);
+const DEFAULT_CREST: LinearRgba = LinearRgba::opaque(0.95, 0.55, 0.2);
 const MINIMUM_OCTAVES: u32 = 1;
 const MAXIMUM_OCTAVES: u32 = 8;
 const ONE_BYTE_STEP: f32 = 1.0 / 255.0;
-const MINIMUM_INTENSITY: f32 = 0.02;
-const INTENSITY_RANGE: f32 = 0.98;
 
 static PARAMETERS: &[ParameterSpecification] = &[
     ParameterSpecification {
@@ -78,13 +78,23 @@ static PARAMETERS: &[ParameterSpecification] = &[
         },
     },
     ParameterSpecification {
-        key: keys::TINT,
-        label: "Tint",
-        description: "Base linear color for the ridge palette.",
+        key: keys::PRIMARY,
+        label: "Valley",
+        description: "Color at the lowest ridge values.",
         group: Some("Color"),
         unit: None,
         kind: ParameterKind::Color {
-            default: DEFAULT_TINT,
+            default: DEFAULT_VALLEY,
+        },
+    },
+    ParameterSpecification {
+        key: keys::SECONDARY,
+        label: "Crest",
+        description: "Color at the highest ridge values.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_CREST,
         },
     },
 ];
@@ -131,10 +141,16 @@ impl Algorithm for RidgedFractal {
             .f32(keys::LACUNARITY)
             .unwrap_or(DEFAULT_LACUNARITY);
         let gain = request.parameters.f32(keys::GAIN).unwrap_or(DEFAULT_GAIN);
-        let tint = request
-            .parameters
-            .linear_rgba(keys::TINT)
-            .unwrap_or(DEFAULT_TINT);
+        let palette = ColorPair::new(
+            request
+                .parameters
+                .linear_rgba(keys::PRIMARY)
+                .unwrap_or(DEFAULT_VALLEY),
+            request
+                .parameters
+                .linear_rgba(keys::SECONDARY)
+                .unwrap_or(DEFAULT_CREST),
+        );
         let seed = request.seed;
         let domain = request.domain;
         let size = request.size;
@@ -153,7 +169,7 @@ impl Algorithm for RidgedFractal {
                     .copied()
                     .unwrap_or_else(|| math::pixel_center_coordinate(x, size.width, domain.width));
                 let value = ridged(seed, u, v, frequency, octaves, lacunarity, gain);
-                let encoded = color_codec::to_rgba8(shade(value, tint), x, y);
+                let encoded = color_codec::to_rgba8(palette.mix(value), x, y);
 
                 for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
                     *slot = channel;
@@ -205,16 +221,6 @@ fn ridged(
     } else {
         0.0
     }
-}
-
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "fixed multiply-add order avoids target-dependent fused operations"
-)]
-fn shade(value: f32, tint: LinearRgba) -> LinearRgba {
-    let intensity = MINIMUM_INTENSITY + (INTENSITY_RANGE * value.clamp(0.0, 1.0));
-
-    LinearRgba::opaque(tint.r * intensity, tint.g * intensity, tint.b * intensity)
 }
 
 #[cfg(test)]

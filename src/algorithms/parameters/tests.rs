@@ -61,7 +61,7 @@ static SPECIFICATIONS: &[ParameterSpecification] = &[
         },
     },
     ParameterSpecification {
-        key: keys::TINT,
+        key: keys::PRIMARY,
         label: "Tint",
         description: "Base color for the palette.",
         group: Some("Color"),
@@ -88,7 +88,7 @@ fn declaration_order_is_preserved() {
             keys::OCTAVES,
             ParameterKey::new("invert"),
             ParameterKey::new("coloring"),
-            keys::TINT,
+            keys::PRIMARY,
         ],
         "the parameter pane should iterate the declared order"
     );
@@ -112,7 +112,7 @@ fn defaults_match_the_declared_specifications() {
         Some(1)
     );
     assert_eq!(
-        parameters.linear_rgba(keys::TINT).map(|color| color.a),
+        parameters.linear_rgba(keys::PRIMARY).map(|color| color.a),
         Some(1.0),
         "a color default must sanitize to opaque alpha"
     );
@@ -124,7 +124,7 @@ fn typed_accessors_return_none_for_the_wrong_type() {
 
     assert_eq!(parameters.u32(keys::FREQUENCY), None);
     assert_eq!(parameters.f32(keys::OCTAVES), None);
-    assert_eq!(parameters.choice(keys::TINT), None);
+    assert_eq!(parameters.choice(keys::PRIMARY), None);
 }
 
 #[test]
@@ -185,9 +185,9 @@ fn colors_force_opaque_alpha_and_clamp_channels() {
     let mut parameters = ParameterSet::with_defaults(SPECIFICATIONS);
     let translucent = LinearRgba::new(-2.0, 2.0, 0.5, 0.0);
 
-    assert!(parameters.set_value(keys::TINT, ParameterValue::Color(translucent)));
+    assert!(parameters.set_value(keys::PRIMARY, ParameterValue::Color(translucent)));
     let color = parameters
-        .linear_rgba(keys::TINT)
+        .linear_rgba(keys::PRIMARY)
         .expect("the tint should remain readable");
 
     assert!((color.r - 0.0).abs() < f32::EPSILON);
@@ -259,7 +259,7 @@ fn serialization_sorts_keys_and_uses_stable_choice_keys() {
         "a choice should serialize by its stable key"
     );
     let tint = object
-        .get(keys::TINT.as_str())
+        .get(keys::PRIMARY.as_str())
         .and_then(serde_json::Value::as_array)
         .expect("a color should serialize as an array");
     assert_eq!(tint.len(), 4, "a color is a four-element linear array");

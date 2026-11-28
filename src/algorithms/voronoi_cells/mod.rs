@@ -12,6 +12,7 @@ use crate::algorithms::color as color_codec;
 use crate::algorithms::color::LinearRgba;
 use crate::algorithms::hash;
 use crate::algorithms::math;
+use crate::algorithms::palette::ColorPair;
 use crate::algorithms::parameter_key::keys;
 use crate::algorithms::parameters::{ParameterKind, ParameterSpecification};
 use crate::algorithms::render_request::RenderRequest;
@@ -19,7 +20,9 @@ use crate::algorithms::render_request::RenderRequest;
 const DEFAULT_DENSITY: u32 = 8;
 const DEFAULT_JITTER: f32 = 0.35;
 const DEFAULT_EDGE_WIDTH: f32 = 0.03;
-const DEFAULT_TINT: LinearRgba = LinearRgba::opaque(0.22, 0.72, 0.55);
+const DEFAULT_CELL_LOW: LinearRgba = LinearRgba::opaque(0.08, 0.35, 0.28);
+const DEFAULT_CELL_HIGH: LinearRgba = LinearRgba::opaque(0.35, 0.9, 0.7);
+const DEFAULT_BORDER: LinearRgba = LinearRgba::opaque(0.02, 0.08, 0.06);
 const MINIMUM_DENSITY: u32 = 2;
 const MAXIMUM_DENSITY: u32 = 24;
 const MINIMUM_JITTER: f32 = 0.0;
@@ -28,11 +31,8 @@ const MAXIMUM_EDGE_WIDTH: f32 = 0.25;
 const HALF: f32 = 0.5;
 const SITE_SALT: u64 = 0x7C_0000;
 const COLOR_SALT: u64 = 0xC0_0000;
-const MINIMUM_INTENSITY: f32 = 0.38;
-const INTENSITY_RANGE: f32 = 0.62;
 const RADIAL_MINIMUM: f32 = 0.9;
 const RADIAL_RANGE: f32 = 0.1;
-const EDGE_DARKEN: f32 = 0.88;
 
 static PARAMETERS: &[ParameterSpecification] = &[
     ParameterSpecification {
@@ -74,13 +74,33 @@ static PARAMETERS: &[ParameterSpecification] = &[
         },
     },
     ParameterSpecification {
-        key: keys::TINT,
-        label: "Tint",
-        description: "Base linear color for the cell palette.",
+        key: keys::PRIMARY,
+        label: "Cell",
+        description: "Color at the lowest cell values.",
         group: Some("Color"),
         unit: None,
         kind: ParameterKind::Color {
-            default: DEFAULT_TINT,
+            default: DEFAULT_CELL_LOW,
+        },
+    },
+    ParameterSpecification {
+        key: keys::SECONDARY,
+        label: "Cell Highlight",
+        description: "Color at the highest cell values.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_CELL_HIGH,
+        },
+    },
+    ParameterSpecification {
+        key: keys::ACCENT,
+        label: "Border",
+        description: "Color for the darkened cell borders.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_BORDER,
         },
     },
 ];
@@ -113,10 +133,20 @@ impl Algorithm for VoronoiCells {
         canvas: &mut Canvas,
         cancel: &CancelToken,
     ) -> RenderOutcome {
-        let tint = request
+        let palette = ColorPair::new(
+            request
+                .parameters
+                .linear_rgba(keys::PRIMARY)
+                .unwrap_or(DEFAULT_CELL_LOW),
+            request
+                .parameters
+                .linear_rgba(keys::SECONDARY)
+                .unwrap_or(DEFAULT_CELL_HIGH),
+        );
+        let border = request
             .parameters
-            .linear_rgba(keys::TINT)
-            .unwrap_or(DEFAULT_TINT);
+            .linear_rgba(keys::ACCENT)
+            .unwrap_or(DEFAULT_BORDER);
         let settings = settings_for(request);
         let seed = request.seed;
         let domain = request.domain;
@@ -136,7 +166,8 @@ impl Algorithm for VoronoiCells {
                     .copied()
                     .unwrap_or_else(|| math::pixel_center_coordinate(x, size.width, domain.width));
                 let sample = cell_distances(seed, u, v, &settings);
-                let encoded = color_codec::to_rgba8(shade(sample, seed, tint, &settings), x, y);
+                let encoded =
+                    color_codec::to_rgba8(shade(sample, seed, palette, border, &settings), x, y);
 
                 for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
                     *slot = channel;
@@ -256,11 +287,11 @@ fn site_position(seed: u64, cell_x: i64, cell_y: i64, jitter: f32, density: f32)
 fn shade(
     sample: CellSample,
     seed: u64,
-    tint: LinearRgba,
+    palette: ColorPair,
+    border_color: LinearRgba,
     settings: &VoronoiSettings,
 ) -> LinearRgba {
     let cell_value = hash::unit_f32(seed.wrapping_add(COLOR_SALT), sample.cell_x, sample.cell_y);
-    let interior = MINIMUM_INTENSITY + (INTENSITY_RANGE * cell_value);
     let depth = (sample.nearest * settings.density).clamp(0.0, 1.0);
     let radial = RADIAL_MINIMUM + (RADIAL_RANGE * depth);
     let border = (sample.second - sample.nearest) * settings.density;
@@ -270,9 +301,9 @@ fn shade(
     } else {
         0.0
     };
-    let intensity = interior * radial * (1.0 - (EDGE_DARKEN * edge));
+    let fill = palette.mix(cell_value).scaled(radial);
 
-    LinearRgba::opaque(tint.r * intensity, tint.g * intensity, tint.b * intensity)
+    fill.mix(border_color, edge)
 }
 
 #[cfg(test)]

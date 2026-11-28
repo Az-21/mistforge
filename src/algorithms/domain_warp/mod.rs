@@ -10,6 +10,7 @@ use crate::algorithms::color as color_codec;
 use crate::algorithms::color::LinearRgba;
 use crate::algorithms::math;
 use crate::algorithms::noise;
+use crate::algorithms::palette::ColorPair;
 use crate::algorithms::parameter_key::keys;
 use crate::algorithms::parameters::{ParameterKind, ParameterSpecification};
 use crate::algorithms::render_request::RenderRequest;
@@ -20,7 +21,8 @@ const DEFAULT_LACUNARITY: f32 = 2.0;
 const DEFAULT_GAIN: f32 = 0.55;
 const DEFAULT_WARP_STRENGTH: f32 = 0.35;
 const DEFAULT_WARP_PASSES: u32 = 2;
-const DEFAULT_TINT: LinearRgba = LinearRgba::opaque(0.18, 0.72, 0.58);
+const DEFAULT_SHADOW: LinearRgba = LinearRgba::opaque(0.02, 0.08, 0.07);
+const DEFAULT_HIGHLIGHT: LinearRgba = LinearRgba::opaque(0.3, 0.9, 0.7);
 const MINIMUM_OCTAVES: u32 = 1;
 const MAXIMUM_OCTAVES: u32 = 6;
 const MINIMUM_WARP_PASSES: u32 = 1;
@@ -29,8 +31,6 @@ const GRADIENT_TABLE_SIZE: usize = 256;
 const GRADIENT_LAST_INDEX: f32 = 255.0;
 const TAU: f32 = 6.283_185_5;
 const FINAL_SEED_OFFSET: u64 = 0xF1_0000;
-const MINIMUM_INTENSITY: f32 = 0.02;
-const INTENSITY_RANGE: f32 = 0.98;
 const HALF: f32 = 0.5;
 
 static PARAMETERS: &[ParameterSpecification] = &[
@@ -111,13 +111,23 @@ static PARAMETERS: &[ParameterSpecification] = &[
         },
     },
     ParameterSpecification {
-        key: keys::TINT,
-        label: "Tint",
-        description: "Base linear color for the warped palette.",
+        key: keys::PRIMARY,
+        label: "Shadow",
+        description: "Color at the lowest warped values.",
         group: Some("Color"),
         unit: None,
         kind: ParameterKind::Color {
-            default: DEFAULT_TINT,
+            default: DEFAULT_SHADOW,
+        },
+    },
+    ParameterSpecification {
+        key: keys::SECONDARY,
+        label: "Highlight",
+        description: "Color at the highest warped values.",
+        group: Some("Color"),
+        unit: None,
+        kind: ParameterKind::Color {
+            default: DEFAULT_HIGHLIGHT,
         },
     },
 ];
@@ -173,10 +183,16 @@ impl Algorithm for DomainWarp {
             .u32(keys::WARP_PASSES)
             .unwrap_or(DEFAULT_WARP_PASSES)
             .clamp(MINIMUM_WARP_PASSES, MAXIMUM_WARP_PASSES);
-        let tint = request
-            .parameters
-            .linear_rgba(keys::TINT)
-            .unwrap_or(DEFAULT_TINT);
+        let palette = ColorPair::new(
+            request
+                .parameters
+                .linear_rgba(keys::PRIMARY)
+                .unwrap_or(DEFAULT_SHADOW),
+            request
+                .parameters
+                .linear_rgba(keys::SECONDARY)
+                .unwrap_or(DEFAULT_HIGHLIGHT),
+        );
         let seed = request.seed;
         let domain = request.domain;
         let size = request.size;
@@ -204,7 +220,7 @@ impl Algorithm for DomainWarp {
                     .copied()
                     .unwrap_or_else(|| math::pixel_center_coordinate(x, size.width, domain.width));
                 let value = warp_field(seed, u, v, &settings, &gradients);
-                let encoded = color_codec::to_rgba8(shade(value, tint), x, y);
+                let encoded = color_codec::to_rgba8(palette.mix(value), x, y);
 
                 for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
                     *slot = channel;
@@ -303,16 +319,6 @@ impl GradientTable {
 
         self.entries.get(index).copied().unwrap_or((1.0, 0.0))
     }
-}
-
-#[expect(
-    clippy::suboptimal_flops,
-    reason = "fixed multiply-add order avoids target-dependent fused operations"
-)]
-fn shade(value: f32, tint: LinearRgba) -> LinearRgba {
-    let intensity = MINIMUM_INTENSITY + (INTENSITY_RANGE * value.clamp(0.0, 1.0));
-
-    LinearRgba::opaque(tint.r * intensity, tint.g * intensity, tint.b * intensity)
 }
 
 #[cfg(test)]

@@ -49,6 +49,26 @@ impl LinearRgba {
     pub const fn opaque(r: f32, g: f32, b: f32) -> Self {
         Self::new(r, g, b, 1.0)
     }
+
+    /// Blends toward another color in linear light.
+    ///
+    /// `amount` clamps to `[0, 1]`, and the result is opaque.
+    #[must_use]
+    pub fn mix(self, other: Self, amount: f32) -> Self {
+        let t = amount.clamp(0.0, 1.0);
+
+        Self::opaque(
+            math::lerp(self.r, other.r, t),
+            math::lerp(self.g, other.g, t),
+            math::lerp(self.b, other.b, t),
+        )
+    }
+
+    /// Multiplies every RGB component by a factor and preserves alpha.
+    #[must_use]
+    pub fn scaled(self, factor: f32) -> Self {
+        Self::new(self.r * factor, self.g * factor, self.b * factor, self.a)
+    }
 }
 
 /// An 8-bit sRGB pixel with forced opaque alpha.

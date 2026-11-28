@@ -6,15 +6,18 @@ pub mod canvas;
 pub mod color;
 pub mod contour_lines;
 pub mod domain_warp;
+pub mod halftone_screen;
 pub mod hash;
 pub mod math;
 pub mod noise;
+pub mod palette;
 pub mod parameter_key;
 pub mod parameters;
 pub mod registry;
 pub mod render_request;
 pub mod ridged_fractal;
 pub mod test_support;
+pub mod truchet_tiles;
 pub mod voronoi_cells;
 
 pub use algorithm::{Algorithm, AlgorithmIdentifier, RenderOutcome};

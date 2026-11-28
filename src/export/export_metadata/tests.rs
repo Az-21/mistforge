@@ -135,11 +135,11 @@ fn colors_serialize_as_arrays() {
         .and_then(serde_json::Value::as_object)
         .expect("metadata should contain a parameter object");
     let tint = parameters
-        .get(keys::TINT.as_str())
+        .get(keys::PRIMARY.as_str())
         .and_then(serde_json::Value::as_array);
     let expected_tint = metadata
         .parameters
-        .linear_rgba(keys::TINT)
+        .linear_rgba(keys::PRIMARY)
         .expect("the tint should resolve");
 
     assert_eq!(tint.map(Vec::len), Some(4));
@@ -193,8 +193,8 @@ fn typed_parameters_round_trip_as_f32_and_integers() {
         request.render.parameters.u32(keys::OCTAVES)
     );
     assert_eq!(
-        restored.parameters.linear_rgba(keys::TINT),
-        request.render.parameters.linear_rgba(keys::TINT)
+        restored.parameters.linear_rgba(keys::PRIMARY),
+        request.render.parameters.linear_rgba(keys::PRIMARY)
     );
 }
 
