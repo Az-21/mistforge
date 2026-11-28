@@ -57,6 +57,26 @@ pub fn pixel_center_coordinate(pixel: u32, size: u32, extent: f64) -> f32 {
     f32_from_f64(extent * fraction)
 }
 
+/// Precomputes every horizontal pixel-center coordinate for one render.
+///
+/// Algorithms call this once before row work so the pixel loop avoids repeating the `f64` division for every row.
+/// The returned coordinates are identical to [`pixel_center_coordinate`] for the same index.
+/// A failed reservation returns an empty vector, and callers fall back to the scalar helper.
+#[must_use]
+pub fn pixel_center_coordinates(size: u32, extent: f64) -> Vec<f32> {
+    let count = usize::try_from(size).unwrap_or(0);
+    let mut coordinates = Vec::new();
+    if coordinates.try_reserve_exact(count).is_err() {
+        return coordinates;
+    }
+
+    for pixel in 0..size {
+        coordinates.push(pixel_center_coordinate(pixel, size, extent));
+    }
+
+    coordinates
+}
+
 /// Returns the shorter image edge in pixels.
 #[must_use]
 pub const fn shorter_edge(size: PixelSize) -> u32 {

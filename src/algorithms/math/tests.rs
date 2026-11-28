@@ -2,7 +2,7 @@
 
 use super::{
     anti_aliasing_width, f32_from_f64, f32_from_i64, f32_from_u32, i64_from_normalized,
-    pixel_center_coordinate, shorter_edge, shorter_edge_f32,
+    pixel_center_coordinate, pixel_center_coordinates, shorter_edge, shorter_edge_f32,
 };
 use crate::algorithms::render_request::{DomainExtent, PixelSize};
 
@@ -101,6 +101,26 @@ fn shorter_edge_helpers_ignore_the_orientation() {
     assert_eq!(shorter_edge(PixelSize::new(1920, 1080)), 1080);
     assert_eq!(shorter_edge(PixelSize::new(1080, 1920)), 1080);
     assert!((shorter_edge_f32(PixelSize::new(40, 30)) - 30.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn pixel_center_lookup_matches_the_scalar_helper() {
+    let extent = DomainExtent::from_export_size(PixelSize::new(3440, 1440));
+    let coordinates = pixel_center_coordinates(97, extent.width);
+
+    assert_eq!(
+        coordinates.len(),
+        97,
+        "every horizontal pixel needs one coordinate"
+    );
+    for (index, coordinate) in coordinates.iter().enumerate() {
+        let pixel = u32::try_from(index).expect("the lookup index should fit a u32");
+        assert_eq!(
+            *coordinate,
+            pixel_center_coordinate(pixel, 97, extent.width),
+            "the lookup must preserve the scalar mapping exactly"
+        );
+    }
 }
 
 #[test]

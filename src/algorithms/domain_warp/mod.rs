@@ -189,6 +189,7 @@ impl Algorithm for DomainWarp {
             strength: warp_strength,
             passes: warp_passes,
         };
+        let horizontal = math::pixel_center_coordinates(size.width, domain.width);
 
         canvas.map_rows_parallel(|y, row| {
             if cancel.is_cancelled() {
@@ -198,7 +199,10 @@ impl Algorithm for DomainWarp {
             let v = math::pixel_center_coordinate(y, size.height, domain.height);
             for (x_index, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let x = u32::try_from(x_index).unwrap_or(0);
-                let u = math::pixel_center_coordinate(x, size.width, domain.width);
+                let u = horizontal
+                    .get(x_index)
+                    .copied()
+                    .unwrap_or_else(|| math::pixel_center_coordinate(x, size.width, domain.width));
                 let value = warp_field(seed, u, v, &settings, &gradients);
                 let encoded = color_codec::to_rgba8(shade(value, tint), x, y);
 

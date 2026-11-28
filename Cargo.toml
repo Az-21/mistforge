@@ -22,7 +22,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 tempfile = "3"
 
+# Full LTO and one codegen unit favor steady throughput for the pixel loops.
+# Overflow checks stay enabled because checked arithmetic is part of the algorithm contract.
 [profile.release]
+opt-level = 3
 codegen-units = 1
 lto = "fat"
 overflow-checks = true

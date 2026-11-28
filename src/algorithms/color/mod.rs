@@ -147,8 +147,12 @@ pub fn dither_offset(x: u32, y: u32) -> f32 {
 /// Encodes and quantizes one channel with the ordered dither applied once.
 #[must_use]
 pub fn quantize_channel(value: f32, x: u32, y: u32) -> u8 {
+    quantize_channel_with_offset(value, dither_offset(x, y))
+}
+
+fn quantize_channel_with_offset(value: f32, offset: f32) -> u8 {
     let encoded = linear_to_srgb(value);
-    let dithered = encoded + dither_offset(x, y);
+    let dithered = encoded + offset;
     let scaled = (dithered.clamp(0.0, 1.0) * BYTE_MAX).round();
 
     cast::<f32, u8>(scaled).unwrap_or(0)
@@ -157,10 +161,12 @@ pub fn quantize_channel(value: f32, x: u32, y: u32) -> u8 {
 /// Encodes a linear color into one opaque 8-bit pixel.
 #[must_use]
 pub fn to_rgba8(color: LinearRgba, x: u32, y: u32) -> Rgba8 {
+    let offset = dither_offset(x, y);
+
     Rgba8::new(
-        quantize_channel(color.r, x, y),
-        quantize_channel(color.g, x, y),
-        quantize_channel(color.b, x, y),
+        quantize_channel_with_offset(color.r, offset),
+        quantize_channel_with_offset(color.g, offset),
+        quantize_channel_with_offset(color.b, offset),
         255,
     )
 }

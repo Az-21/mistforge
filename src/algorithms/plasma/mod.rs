@@ -116,6 +116,8 @@ impl Algorithm for Plasma {
         let seed = request.seed;
         let domain = request.domain;
         let size = request.size;
+        let horizontal = math::pixel_center_coordinates(size.width, domain.width);
+        let waves = wave_table(seed, waves);
 
         canvas.map_rows_parallel(|y, row| {
             if cancel.is_cancelled() {
@@ -125,8 +127,11 @@ impl Algorithm for Plasma {
             let v = math::pixel_center_coordinate(y, size.height, domain.height);
             for (x_index, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let x = u32::try_from(x_index).unwrap_or(0);
-                let u = math::pixel_center_coordinate(x, size.width, domain.width);
-                let value = field(seed, u, v, frequency, waves);
+                let u = horizontal
+                    .get(x_index)
+                    .copied()
+                    .unwrap_or_else(|| math::pixel_center_coordinate(x, size.width, domain.width));
+                let value = field(&waves, u, v, frequency);
                 let encoded = color_codec::to_rgba8(shade(value, tint), x, y);
 
                 for (slot, channel) in pixel.iter_mut().zip(encoded.to_array()) {
@@ -139,29 +144,49 @@ impl Algorithm for Plasma {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Wave {
+    direction_x: f32,
+    direction_y: f32,
+    phase: f32,
+}
+
+fn wave_table(seed: u64, waves: u32) -> Vec<Wave> {
+    let count = usize::try_from(waves).unwrap_or(0);
+    let mut table = Vec::new();
+    if table.try_reserve_exact(count).is_err() {
+        return table;
+    }
+
+    for index in 0..count {
+        let (direction_x, direction_y) = DIRECTIONS.get(index).copied().unwrap_or((1.0, 0.0));
+        let wave_index = i64::try_from(index).unwrap_or(0);
+        let phase = TAU * hash::unit_f32(seed.wrapping_add(WAVE_SALT), wave_index, 0);
+        table.push(Wave {
+            direction_x,
+            direction_y,
+            phase,
+        });
+    }
+
+    table
+}
+
 #[expect(
     clippy::suboptimal_flops,
     reason = "fixed multiply-add order avoids target-dependent fused operations"
 )]
-fn field(seed: u64, x: f32, y: f32, frequency: f32, waves: u32) -> f32 {
+fn field(waves: &[Wave], x: f32, y: f32, frequency: f32) -> f32 {
     let mut total = 0.0;
-    let mut wave = 0;
 
-    while wave < waves {
-        let wave_index = i64::from(wave);
-        let (direction_x, direction_y) = DIRECTIONS
-            .get(usize::try_from(wave).unwrap_or(0))
-            .copied()
-            .unwrap_or((1.0, 0.0));
-        let phase = TAU * hash::unit_f32(seed.wrapping_add(WAVE_SALT), wave_index, 0);
-        let projected = (direction_x * x) + (direction_y * y);
-        let angle = phase + (TAU * frequency * projected);
+    for wave in waves {
+        let projected = (wave.direction_x * x) + (wave.direction_y * y);
+        let angle = wave.phase + (TAU * frequency * projected);
 
         total += libm::sinf(angle);
-        wave = wave.saturating_add(1);
     }
 
-    let count = math::f32_from_u32(waves.max(1));
+    let count = math::f32_from_u32(u32::try_from(waves.len()).unwrap_or(1).max(1));
     (HALF * ((total / count) + 1.0)).clamp(0.0, 1.0)
 }
 
