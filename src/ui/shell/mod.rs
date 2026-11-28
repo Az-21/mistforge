@@ -23,6 +23,7 @@ use crate::algorithms::algorithm::AlgorithmIdentifier;
 use crate::algorithms::cancel_token::CancelToken;
 use crate::algorithms::hash;
 use crate::algorithms::render_request::RenderRequest;
+use crate::app::actions::FocusSearch;
 use crate::app::app_state::{AppState, RefreshMode, VARIATION_COUNT};
 use crate::app::preview_cache::{PreviewCache, PreviewKey, preview_request};
 use crate::app::preview_scheduler::{
@@ -64,6 +65,7 @@ pub struct Shell {
     seed_error: Option<String>,
     export_running: bool,
     export_cancel: Option<CancelToken>,
+    preview_error_notified: bool,
     pending_notifications: Vec<Notification>,
     _subscriptions: Vec<Subscription>,
 }
@@ -88,7 +90,7 @@ impl Shell {
         let state = cx.new(|_| AppState::new(base_seed, resolution));
         let grid = cx.new(|cx| VariationGrid::new(base_seed, cx));
         let selected = state.read(cx).selected_algorithm();
-        let browser = cx.new(|cx| AlgorithmBrowser::new(selected, cx));
+        let browser = cx.new(|cx| AlgorithmBrowser::new(selected, window, cx));
         let editor = cx.new(|cx| ParameterEditor::new(state.clone(), window, cx));
         let seed_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -178,6 +180,7 @@ impl Shell {
             seed_error: None,
             export_running: false,
             export_cancel: None,
+            preview_error_notified: false,
             pending_notifications: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -212,6 +215,12 @@ impl Shell {
             .update(cx, |grid, cx| grid.set_base_seed(seed, cx));
         self.editor.update(cx, |_editor, cx| cx.notify());
         self.schedule(ScheduleTrigger::AlgorithmSelection, cx);
+    }
+
+    fn focus_algorithm_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.browser
+            .update(cx, |browser, cx| browser.focus_search(window, cx));
+        cx.notify();
     }
 
     fn on_tile_selected(&self, index: usize, cx: &mut Context<'_, Self>) {
@@ -315,6 +324,7 @@ impl Shell {
     }
 
     fn start_generation(&mut self, generation: &PreviewGeneration, cx: &mut Context<'_, Self>) {
+        self.preview_error_notified = false;
         let state = self.state.read(cx).clone();
         let algorithm = state.selected_algorithm();
         let base_seed = state.base_seed();
@@ -346,17 +356,15 @@ impl Shell {
         for (index, (key, request)) in keys.iter().zip(requests).enumerate() {
             if let Some(image) = self.cache.get(*key) {
                 let upload = preview_render_image(image.size.width, image.size.height, &image.rgba);
-                match upload {
-                    Some(render_image) => {
-                        self.grid.update(cx, |grid, cx| {
-                            grid.set_tile_image(index, Arc::new(render_image), cx);
-                        });
-                    }
-                    None => {
-                        self.grid.update(cx, |grid, cx| {
-                            grid.set_tile_error(index, "Preview buffer mismatch", cx);
-                        });
-                    }
+                if let Some(render_image) = upload {
+                    self.grid.update(cx, |grid, cx| {
+                        grid.set_tile_image(index, Arc::new(render_image), cx);
+                    });
+                } else {
+                    self.grid.update(cx, |grid, cx| {
+                        grid.set_tile_error(index, "Preview buffer mismatch", cx);
+                    });
+                    self.note_preview_failure(index, "the preview buffer did not match", cx);
                 }
                 if let AcceptOutcome::Accepted {
                     completed: count, ..
@@ -371,6 +379,7 @@ impl Shell {
                 self.grid.update(cx, |grid, cx| {
                     grid.set_tile_error(index, "Preview size unavailable", cx);
                 });
+                self.note_preview_failure(index, "the preview size was unavailable", cx);
                 if let AcceptOutcome::Accepted {
                     completed: count, ..
                 } = self.scheduler.accept(generation.generation, index)
@@ -463,17 +472,41 @@ impl Shell {
                 self.grid.update(cx, |grid, cx| {
                     grid.set_tile_error(index, "Preview cancelled", cx);
                 });
+                self.note_preview_failure(index, "the render was cancelled", cx);
             }
             Err(error) => {
+                let message = error.to_string();
                 self.grid.update(cx, |grid, cx| {
-                    grid.set_tile_error(index, error.to_string(), cx);
+                    grid.set_tile_error(index, message.clone(), cx);
                 });
+                self.note_preview_failure(index, &message, cx);
             }
         }
 
         if !self.export_running {
-            self.set_status(format!("{completed} of {total} previews ready"), cx);
+            let failure = if self.preview_error_notified {
+                "; a preview failed"
+            } else {
+                ""
+            };
+            self.set_status(
+                format!("{completed} of {total} previews ready{failure}"),
+                cx,
+            );
         }
+    }
+
+    fn note_preview_failure(&mut self, index: usize, message: &str, cx: &mut Context<'_, Self>) {
+        if self.preview_error_notified {
+            return;
+        }
+
+        self.preview_error_notified = true;
+        let tile = index.saturating_add(1);
+        self.pending_notifications.push(Notification::error(format!(
+            "Preview {tile} failed: {message}"
+        )));
+        cx.notify();
     }
 
     fn set_status(&self, status: impl Into<String>, cx: &mut Context<'_, Self>) {
@@ -681,7 +714,11 @@ impl Shell {
                     .items_center()
                     .gap(SPACING_SM)
                     .child(Label::new("Seed").text_color(TEXT_MUTED))
-                    .child(div().w(px(168.0)).child(Input::new(&self.seed_input)))
+                    .child(
+                        div()
+                            .w(px(168.0))
+                            .child(Input::new(&self.seed_input).aria_label("Base seed")),
+                    )
                     .child(Button::new("reroll").label("Reroll").on_click(reroll))
                     .child(auto_button)
                     .child(manual_button)
@@ -701,7 +738,7 @@ impl Shell {
             .bg(PANEL_BACKGROUND)
             .border_r_1()
             .border_color(BORDER)
-            .child(div().h(px(280.0)).flex_none().child(self.browser.clone()))
+            .child(div().h(px(360.0)).flex_none().child(self.browser.clone()))
             .child(div().flex_1().min_h(px(0.0)).child(self.editor.clone()))
             .into_any_element()
     }
@@ -759,6 +796,9 @@ impl Render for Shell {
             .size_full()
             .bg(APP_BACKGROUND)
             .text_color(TEXT_PRIMARY)
+            .on_action(context.listener(|shell, _: &FocusSearch, window, cx| {
+                shell.focus_algorithm_search(window, cx);
+            }))
             .child(self.header(context))
             .child(
                 h_flex()

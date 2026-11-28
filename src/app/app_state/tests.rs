@@ -125,6 +125,27 @@ fn refresh_mode_changes_are_recorded() {
 }
 
 #[test]
+fn reset_restores_every_default_parameter() {
+    let mut state = state();
+    let Some(algorithm) = state.algorithm() else {
+        panic!("the selected algorithm should resolve");
+    };
+    let defaults = ParameterSet::with_defaults(algorithm.parameters());
+
+    assert!(
+        state.set_parameter(keys::FREQUENCY, ParameterValue::Float(20.0)),
+        "the first algorithm should declare a frequency parameter"
+    );
+    assert_ne!(state.parameters(), &defaults);
+    assert!(state.reset_parameters());
+    assert_eq!(
+        state.parameters(),
+        &defaults,
+        "reset should restore every default for the selected algorithm"
+    );
+}
+
+#[test]
 fn stale_parameters_fall_back_to_the_selected_defaults() {
     let mut state = state();
     let stale_parameters = ParameterSet::with_defaults(STALE_SPECIFICATIONS);

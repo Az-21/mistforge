@@ -6,8 +6,10 @@
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{
-    App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
+use mistforge::app::actions::FocusSearch;
 use mistforge::configuration::Settings;
 use mistforge::ui::Shell;
 use tracing_subscriber::EnvFilter;
@@ -48,6 +50,10 @@ fn open_application() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-f", FocusSearch, None),
+            KeyBinding::new("cmd-f", FocusSearch, None),
+        ]);
 
         if let Err(error) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
             cx.new(|cx| Shell::new(window, cx))

@@ -326,9 +326,17 @@ impl ExportPanel {
                     .items_center()
                     .gap(SPACING_SM)
                     .child(Label::new("Custom").text_color(TEXT_MUTED))
-                    .child(div().w(px(76.0)).child(Input::new(&self.custom_width)))
+                    .child(
+                        div()
+                            .w(px(76.0))
+                            .child(Input::new(&self.custom_width).aria_label("Custom width")),
+                    )
                     .child(Label::new("x").text_color(TEXT_MUTED))
-                    .child(div().w(px(76.0)).child(Input::new(&self.custom_height)))
+                    .child(
+                        div()
+                            .w(px(76.0))
+                            .child(Input::new(&self.custom_height).aria_label("Custom height")),
+                    )
                     .child(Button::new("apply-custom").label("Apply").on_click(apply)),
             )
             .child(custom_error)
@@ -349,6 +357,11 @@ impl ExportPanel {
                     .into_any_element()
             },
         );
+        let unavailable = (self.directory.is_some() && !self.folder_available).then(|| {
+            Label::new("Export folder is unavailable")
+                .text_color(DANGER)
+                .into_any_element()
+        });
 
         v_flex()
             .w_full()
@@ -371,6 +384,7 @@ impl ExportPanel {
                     .on_click(choose),
             )
             .child(folder_error)
+            .children(unavailable)
             .into_any_element()
     }
 

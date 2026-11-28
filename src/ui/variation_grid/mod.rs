@@ -159,6 +159,14 @@ impl GridModel {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveDirection {
+    /// Toward the next tile.
+    Forward,
+    /// Toward the previous tile.
+    Backward,
+}
+
 /// The focusable nine-tile variation grid.
 pub struct VariationGrid {
     model: GridModel,
@@ -292,6 +300,18 @@ impl VariationGrid {
         cx.notify();
     }
 
+    fn move_selection(&mut self, direction: MoveDirection, cx: &mut Context<'_, Self>) -> bool {
+        let next = match (self.model.selected(), direction) {
+            (None, _) => 0,
+            (Some(index), MoveDirection::Forward) => index
+                .saturating_add(1)
+                .min(VARIATION_COUNT.saturating_sub(1)),
+            (Some(index), MoveDirection::Backward) => index.saturating_sub(1),
+        };
+
+        self.select(next, cx)
+    }
+
     /// Keeps the grid selection in step with application state without another event.
     pub fn sync_selection(&mut self, selected: Option<usize>, cx: &mut Context<'_, Self>) {
         match selected {
@@ -331,6 +351,7 @@ impl VariationGrid {
 
         v_flex()
             .id(("variation-tile", tile_index))
+            .aria_label(caption.clone())
             .flex_1()
             .min_w(px(0.0))
             .gap(SPACING_SM)
@@ -370,7 +391,13 @@ impl VariationGrid {
             .into_any_element()
     }
 
-    fn header() -> AnyElement {
+    fn header(&self) -> AnyElement {
+        let selection = if self.model.selected().is_some() {
+            "Enter exports the selected tile"
+        } else {
+            "Select a tile to export"
+        };
+
         h_flex()
             .w_full()
             .items_center()
@@ -382,6 +409,7 @@ impl VariationGrid {
                     .text_color(TEXT_PRIMARY),
             )
             .child(Label::new("Previews are approximate").text_color(TEXT_MUTED))
+            .child(Label::new(selection).text_color(TEXT_MUTED))
             .into_any_element()
     }
 
@@ -427,14 +455,19 @@ impl Render for VariationGrid {
         _window: &mut Window,
         context: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let key_listener =
-            context.listener(|_: &mut Self, event: &KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "r" => cx.emit(VariationGridEvent::RerollRequested),
-                    "enter" => cx.emit(VariationGridEvent::ExportRequested),
-                    _ => {}
+        let key_listener = context.listener(|grid: &mut Self, event: &KeyDownEvent, _, cx| {
+            match event.keystroke.key.as_str() {
+                "left" | "up" => {
+                    grid.move_selection(MoveDirection::Backward, cx);
                 }
-            });
+                "right" | "down" => {
+                    grid.move_selection(MoveDirection::Forward, cx);
+                }
+                "r" => cx.emit(VariationGridEvent::RerollRequested),
+                "enter" => cx.emit(VariationGridEvent::ExportRequested),
+                _ => {}
+            }
+        });
 
         v_flex()
             .id("variation-grid")
@@ -444,7 +477,7 @@ impl Render for VariationGrid {
             .overflow_y_scroll()
             .track_focus(&self.focus_handle)
             .on_key_down(key_listener)
-            .child(Self::header())
+            .child(self.header())
             .child(self.columns(context))
     }
 }

@@ -1,6 +1,16 @@
 //! Keyboard shortcut resolution with explicit focus gates.
 //!
 //! The shell asks this module before acting, so text fields keep their keystrokes and single-letter shortcuts never fire while the seed field is focused.
+//! `FocusSearch` is a GPUI action so the application can bind `Ctrl+F` and `Cmd+F` from any focus target.
+
+/// Focuses the algorithm search field from any focus target.
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "GPUI actions are unit structs constructed at key binding sites"
+)]
+#[derive(Clone, PartialEq, Eq, Default, Debug, gpui_kit::Action)]
+#[action(namespace = mistforge)]
+pub struct FocusSearch;
 
 /// The control that currently owns keyboard focus.
 #[non_exhaustive]

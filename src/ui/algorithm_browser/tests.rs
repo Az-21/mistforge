@@ -1,6 +1,6 @@
-//! Algorithm entry order and lookup tests.
+//! Algorithm entry order, search, and lookup tests.
 
-use super::{entries, entry};
+use super::{entries, entry, filtered_entries, matches_query};
 use crate::algorithms::algorithm::{Algorithm as _, AlgorithmIdentifier};
 use crate::algorithms::noise_field::NoiseField;
 use crate::algorithms::registry;
@@ -44,4 +44,49 @@ fn lookup_returns_the_selected_entry() {
     assert_eq!(found.name, NoiseField.name());
     assert_eq!(found.description, NoiseField.description());
     assert!(entry(AlgorithmIdentifier::new("missing")).is_none());
+}
+
+#[test]
+fn search_matches_name_identifier_and_description_case_insensitively() {
+    let noise = entry(NoiseField.identifier()).expect("the noise field should be registered");
+    let description_word = noise
+        .description
+        .split_whitespace()
+        .find(|word| word.chars().all(char::is_alphabetic))
+        .expect("every description should contain a plain word");
+
+    assert!(matches_query(&noise, ""));
+    assert!(matches_query(&noise, "   "));
+    assert!(matches_query(&noise, "NOISE"));
+    assert!(matches_query(&noise, "noise-field"));
+    assert!(matches_query(&noise, "Field"));
+    assert!(matches_query(&noise, description_word));
+    assert!(!matches_query(&noise, "definitely missing"));
+}
+
+#[test]
+fn filtering_returns_matching_entries_in_display_order() {
+    let filtered = filtered_entries("VORONOI");
+
+    assert_eq!(
+        filtered.len(),
+        1,
+        "the identifier search should select one generator"
+    );
+    assert_eq!(filtered[0].name, "Voronoi Cells");
+    assert_eq!(
+        filtered_entries("")
+            .iter()
+            .map(|entry| entry.identifier)
+            .collect::<Vec<_>>(),
+        entries()
+            .iter()
+            .map(|entry| entry.identifier)
+            .collect::<Vec<_>>(),
+        "an empty query should keep display order"
+    );
+    assert!(
+        filtered_entries("no such generator").is_empty(),
+        "the empty state needs a reliable empty result"
+    );
 }

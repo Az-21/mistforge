@@ -361,6 +361,26 @@ impl ParameterEditor {
         }
     }
 
+    /// Restores every declared default and rebuilds the controls.
+    ///
+    /// Returns `false` when the selected algorithm is missing.
+    pub fn reset_parameters(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let changed = self.state.update(cx, |state, cx| {
+            let changed = state.reset_parameters();
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if !changed {
+            return false;
+        }
+
+        self.rebuild(window, cx);
+        cx.emit(ParameterEditorEvent::Changed);
+        true
+    }
+
     fn apply(&self, key: ParameterKey, value: ParameterValue, cx: &mut Context<'_, Self>) -> bool {
         let changed = self.state.update(cx, |state, cx| {
             let changed = state.set_parameter(key, value);
@@ -404,7 +424,11 @@ impl ParameterEditor {
                     v_flex()
                         .w_full()
                         .gap(px(2.0))
-                        .child(Slider::new(slider).horizontal())
+                        .child(
+                            Slider::new(slider)
+                                .horizontal()
+                                .accessibility_label(specification.label),
+                        )
                         .child(Label::new(readout).text_color(TEXT_MUTED))
                         .into_any_element()
                 }
@@ -417,7 +441,11 @@ impl ParameterEditor {
                     v_flex()
                         .w_full()
                         .gap(px(2.0))
-                        .child(Slider::new(slider).horizontal())
+                        .child(
+                            Slider::new(slider)
+                                .horizontal()
+                                .accessibility_label(specification.label),
+                        )
                         .child(Label::new(readout).text_color(TEXT_MUTED))
                         .into_any_element()
                 }
@@ -432,6 +460,7 @@ impl ParameterEditor {
                         .child(
                             Switch::new(ElementId::named_usize(key.as_str(), index))
                                 .checked(checked)
+                                .accessibility_label(specification.label)
                                 .on_change(listener),
                         )
                         .into_any_element()
@@ -521,6 +550,10 @@ impl Render for ParameterEditor {
             rows.push(self.row(index, context));
         }
 
+        let reset = context.listener(|editor, _: &ClickEvent, window, cx| {
+            editor.reset_parameters(window, cx);
+        });
+
         v_flex()
             .id("parameter-editor")
             .size_full()
@@ -528,9 +561,20 @@ impl Render for ParameterEditor {
             .p(SPACING_LG)
             .overflow_y_scroll()
             .child(
-                Label::new("Parameters")
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .text_color(TEXT_PRIMARY),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Label::new("Parameters")
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(TEXT_PRIMARY),
+                    )
+                    .child(
+                        Button::new("reset-parameters")
+                            .label("Reset")
+                            .on_click(reset),
+                    ),
             )
             .child(
                 v_flex()
