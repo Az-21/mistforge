@@ -7,15 +7,15 @@ use super::{
 };
 use crate::algorithms::algorithm::{Algorithm as _, AlgorithmIdentifier};
 use crate::algorithms::hash;
-use crate::algorithms::noise_field::NoiseField;
 use crate::algorithms::parameter_key::keys;
 use crate::algorithms::parameters::{ParameterSet, ParameterValue};
 use crate::algorithms::render_request::{DomainExtent, PixelSize};
+use crate::algorithms::ridged_fractal::RidgedFractal;
 use crate::export::export_rules::{Resolution, ResolutionPreset};
 use crate::render::renderer::RenderedImage;
 
 fn parameters() -> ParameterSet {
-    ParameterSet::with_defaults(NoiseField.parameters())
+    ParameterSet::with_defaults(RidgedFractal.parameters())
 }
 
 #[test]
@@ -24,8 +24,8 @@ fn same_aspect_resolutions_reuse_one_preview_key_and_size() {
     let ultra_hd = Resolution::preset(ResolutionPreset::UltraHd);
     let parameters = parameters();
 
-    let first = PreviewKey::new(NoiseField.identifier(), 7, &parameters, full_hd);
-    let second = PreviewKey::new(NoiseField.identifier(), 7, &parameters, ultra_hd);
+    let first = PreviewKey::new(RidgedFractal.identifier(), 7, &parameters, full_hd);
+    let second = PreviewKey::new(RidgedFractal.identifier(), 7, &parameters, ultra_hd);
 
     assert_eq!(
         first, second,
@@ -44,8 +44,8 @@ fn a_different_aspect_invalidates_the_preview_key_and_size() {
     let ultrawide = Resolution::preset(ResolutionPreset::UltraWideQuadHd);
     let parameters = parameters();
 
-    let first = PreviewKey::new(NoiseField.identifier(), 7, &parameters, landscape);
-    let second = PreviewKey::new(NoiseField.identifier(), 7, &parameters, ultrawide);
+    let first = PreviewKey::new(RidgedFractal.identifier(), 7, &parameters, landscape);
+    let second = PreviewKey::new(RidgedFractal.identifier(), 7, &parameters, ultrawide);
 
     assert_ne!(
         first, second,
@@ -62,21 +62,21 @@ fn a_different_aspect_invalidates_the_preview_key_and_size() {
 fn seed_parameter_and_algorithm_changes_invalidate_the_key() {
     let resolution = Resolution::preset(ResolutionPreset::QuadHd);
     let base = parameters();
-    let key = PreviewKey::new(NoiseField.identifier(), 11, &base, resolution);
+    let key = PreviewKey::new(RidgedFractal.identifier(), 11, &base, resolution);
 
-    let seed = PreviewKey::new(NoiseField.identifier(), 12, &base, resolution);
+    let seed = PreviewKey::new(RidgedFractal.identifier(), 12, &base, resolution);
     assert_ne!(key, seed, "a new tile seed should invalidate the cache");
 
     let mut changed = base.clone();
     assert!(changed.set_value(keys::FREQUENCY, ParameterValue::Float(21.0)));
-    let parameter = PreviewKey::new(NoiseField.identifier(), 11, &changed, resolution);
+    let parameter = PreviewKey::new(RidgedFractal.identifier(), 11, &changed, resolution);
     assert_ne!(
         key, parameter,
         "a parameter change should invalidate the cache"
     );
 
     let algorithm = PreviewKey::new(
-        AlgorithmIdentifier::new("ridged-fractal"),
+        AlgorithmIdentifier::new("domain-warp"),
         11,
         &base,
         resolution,
@@ -90,8 +90,14 @@ fn seed_parameter_and_algorithm_changes_invalidate_the_key() {
 #[test]
 fn rounded_preview_dimensions_keep_the_exact_export_domain() {
     let resolution = Resolution::preset(ResolutionPreset::UltraWideQuadHd);
-    let request = preview_request(NoiseField.identifier(), 123, 4, &parameters(), resolution)
-        .expect("a valid resolution should build a preview request");
+    let request = preview_request(
+        RidgedFractal.identifier(),
+        123,
+        4,
+        &parameters(),
+        resolution,
+    )
+    .expect("a valid resolution should build a preview request");
     let preview = preview_size_for_export(resolution.size());
 
     assert_eq!(preview, PixelSize::new(PREVIEW_LONG_EDGE, 201));
@@ -120,7 +126,7 @@ fn portrait_previews_cap_the_longest_edge() {
 #[test]
 fn empty_export_sizes_do_not_build_preview_requests() {
     let request = preview_request(
-        NoiseField.identifier(),
+        RidgedFractal.identifier(),
         1,
         0,
         &parameters(),
@@ -134,8 +140,8 @@ fn empty_export_sizes_do_not_build_preview_requests() {
 fn cache_replaces_evicts_and_retains_current_generations() {
     let resolution = Resolution::preset(ResolutionPreset::FullHd);
     let parameters = parameters();
-    let first = PreviewKey::new(NoiseField.identifier(), 1, &parameters, resolution);
-    let second = PreviewKey::new(NoiseField.identifier(), 2, &parameters, resolution);
+    let first = PreviewKey::new(RidgedFractal.identifier(), 1, &parameters, resolution);
+    let second = PreviewKey::new(RidgedFractal.identifier(), 2, &parameters, resolution);
     let image = Arc::new(RenderedImage::new(PixelSize::new(1, 1), vec![0, 0, 0, 255]));
     let mut cache = PreviewCache::new(1);
 

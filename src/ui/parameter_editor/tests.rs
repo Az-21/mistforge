@@ -55,7 +55,7 @@ const BOOLEAN: ParameterSpecification = ParameterSpecification {
 };
 
 const CHOICE: ParameterSpecification = ParameterSpecification {
-    key: keys::COLORING,
+    key: ParameterKey::new("coloring"),
     label: "Coloring",
     description: "A choice control.",
     group: None,

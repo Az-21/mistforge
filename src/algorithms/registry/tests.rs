@@ -79,12 +79,10 @@ fn registry_lookup_finds_every_algorithm() {
 }
 
 #[test]
-fn registry_contains_six_generators() {
+fn registry_contains_four_generators() {
     let expected = [
-        "noise-field",
         "ridged-fractal",
         "domain-warp",
-        "plasma",
         "voronoi-cells",
         "contour-lines",
     ];
@@ -92,7 +90,7 @@ fn registry_contains_six_generators() {
     assert_eq!(
         algorithms().len(),
         expected.len(),
-        "the first release should register six generators"
+        "the registry should contain four generators"
     );
     for identifier in expected {
         assert!(
@@ -253,9 +251,7 @@ fn cross_resolution_structure_is_preserved() {
 
 fn threshold_for(identifier: AlgorithmIdentifier) -> f32 {
     match identifier.as_str() {
-        "noise-field" => 0.90,
         "ridged-fractal" | "domain-warp" => 0.82,
-        "plasma" => 0.92,
         "voronoi-cells" => 0.88,
         "contour-lines" => 0.85,
         _ => 0.80,

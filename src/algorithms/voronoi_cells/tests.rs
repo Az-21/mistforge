@@ -1,8 +1,8 @@
 //! Voronoi determinism, grid-acceleration, bounds, and size tests.
 
 use super::{
-    CellSample, DEFAULT_DENSITY, DEFAULT_EDGE_WIDTH, DEFAULT_JITTER, DEFAULT_TINT, MAXIMUM_DENSITY,
-    MAXIMUM_EDGE_WIDTH, MINIMUM_DENSITY, VoronoiCells, VoronoiSettings, shade, site_position,
+    CellSample, DEFAULT_TINT, MAXIMUM_EDGE_WIDTH, VoronoiCells, VoronoiSettings, settings_for,
+    shade, site_position,
 };
 use crate::algorithms::algorithm::{Algorithm as _, RenderOutcome};
 use crate::algorithms::cancel_token::CancelToken;
@@ -24,29 +24,6 @@ fn request(seed: u64, width: u32, height: u32) -> RenderRequest {
         size: PixelSize::new(width, height),
         domain: DomainExtent::from_export_size(PixelSize::new(1920, 1080)),
         parameters: ParameterSet::with_defaults(VoronoiCells.parameters()),
-    }
-}
-
-fn settings_for(request: &RenderRequest) -> VoronoiSettings {
-    let density = request
-        .parameters
-        .u32(keys::CELL_DENSITY)
-        .unwrap_or(DEFAULT_DENSITY)
-        .clamp(MINIMUM_DENSITY, MAXIMUM_DENSITY);
-    let jitter = request
-        .parameters
-        .f32(keys::JITTER)
-        .unwrap_or(DEFAULT_JITTER);
-    let edge_width = request
-        .parameters
-        .f32(keys::EDGE_WIDTH)
-        .unwrap_or(DEFAULT_EDGE_WIDTH)
-        .clamp(0.0, MAXIMUM_EDGE_WIDTH);
-
-    VoronoiSettings {
-        density: math::f32_from_u32(density),
-        jitter,
-        edge_width,
     }
 }
 
@@ -253,7 +230,7 @@ fn edge_width_changes_the_borders() {
     );
     assert!(
         wide.parameters
-            .set_value(keys::EDGE_WIDTH, ParameterValue::Float(0.4))
+            .set_value(keys::EDGE_WIDTH, ParameterValue::Float(MAXIMUM_EDGE_WIDTH))
     );
 
     assert!(

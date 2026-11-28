@@ -17,9 +17,9 @@ use crate::export::export_metadata::ExportMetadata;
 use crate::export::export_rules::{ExportRequest, Resolution};
 use crate::render::renderer::RenderedImage;
 
-fn noise_request(size: PixelSize) -> ExportRequest {
-    let algorithm = registry::find(AlgorithmIdentifier::new("noise-field"))
-        .expect("the noise field should be registered");
+fn ridged_request(size: PixelSize) -> ExportRequest {
+    let algorithm = registry::find(AlgorithmIdentifier::new("ridged-fractal"))
+        .expect("the ridged fractal should be registered");
     let parameters = ParameterSet::with_defaults(algorithm.parameters());
 
     ExportRequest::for_tile(
@@ -111,7 +111,7 @@ fn read_header(path: &Path) -> (u32, u32, String) {
 fn png_round_trips_with_metadata_and_dropped_alpha() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let size = PixelSize::new(64, 32);
-    let request = noise_request(size);
+    let request = ridged_request(size);
     let image = rendered_image(size);
     let metadata = ExportMetadata::new(&request);
     let cancel = CancelToken::new();
@@ -140,11 +140,11 @@ fn png_round_trips_with_metadata_and_dropped_alpha() {
 
 #[test]
 fn filenames_record_the_base_seed_and_zero_based_tile_index() {
-    let request = noise_request(PixelSize::new(640, 360));
+    let request = ridged_request(PixelSize::new(640, 360));
 
     assert_eq!(
         file_name(&request),
-        "mistforge-noise-field-123456789-t4-640x360.png"
+        "mistforge-ridged-fractal-123456789-t4-640x360.png"
     );
 }
 
@@ -152,7 +152,7 @@ fn filenames_record_the_base_seed_and_zero_based_tile_index() {
 fn collisions_increment_a_numeric_suffix() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let size = PixelSize::new(32, 16);
-    let request = noise_request(size);
+    let request = ridged_request(size);
     let image = rendered_image(size);
     let metadata = ExportMetadata::new(&request);
     let cancel = CancelToken::new();
@@ -170,11 +170,11 @@ fn collisions_increment_a_numeric_suffix() {
     };
     assert_eq!(
         first_path.file_name().and_then(|name| name.to_str()),
-        Some("mistforge-noise-field-123456789-t4-32x16.png")
+        Some("mistforge-ridged-fractal-123456789-t4-32x16.png")
     );
     assert_eq!(
         second_path.file_name().and_then(|name| name.to_str()),
-        Some("mistforge-noise-field-123456789-t4-32x16-1.png")
+        Some("mistforge-ridged-fractal-123456789-t4-32x16-1.png")
     );
     assert!(first_path.is_file());
     assert!(second_path.is_file());
@@ -185,7 +185,7 @@ fn collisions_increment_a_numeric_suffix() {
 fn buffer_mismatches_leave_no_partial_files() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let size = PixelSize::new(32, 16);
-    let request = noise_request(size);
+    let request = ridged_request(size);
     let image = RenderedImage {
         size,
         rgba: vec![0; 8],
@@ -209,7 +209,7 @@ fn buffer_mismatches_leave_no_partial_files() {
 
 #[test]
 fn a_missing_directory_reports_the_path() {
-    let request = noise_request(PixelSize::new(32, 16));
+    let request = ridged_request(PixelSize::new(32, 16));
     let image = rendered_image(request.render.size);
     let metadata = ExportMetadata::new(&request);
     let cancel = CancelToken::new();
@@ -228,7 +228,7 @@ fn a_missing_directory_reports_the_path() {
 fn cancellation_removes_the_part_file() {
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
     let size = PixelSize::new(48, 24);
-    let request = noise_request(size);
+    let request = ridged_request(size);
     let image = rendered_image(size);
     let metadata = ExportMetadata::new(&request);
     let cancel = CancelToken::new();
@@ -256,7 +256,7 @@ fn cancellation_removes_the_part_file() {
 fn a_4k_export_records_the_base_seed_and_tile_index() {
     let size = PixelSize::new(3840, 2160);
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
-    let request = noise_request(size);
+    let request = ridged_request(size);
     let image = RenderedImage {
         size,
         rgba: vec![64; size.buffer_len().expect("a 4K image should fit a buffer")],
@@ -278,7 +278,7 @@ fn a_4k_export_records_the_base_seed_and_tile_index() {
     assert_eq!(restored.derived_seed(), Some(request.render.seed));
     assert_eq!(
         path.file_name().and_then(|name| name.to_str()),
-        Some("mistforge-noise-field-123456789-t4-3840x2160.png")
+        Some("mistforge-ridged-fractal-123456789-t4-3840x2160.png")
     );
     assert_eq!(part_files(directory.path()), Vec::<String>::new());
 }
@@ -295,7 +295,7 @@ fn the_largest_export_uses_one_rgba_buffer_and_one_row_scratch() {
     );
 
     let directory = tempfile::tempdir().expect("a temporary directory should be created");
-    let request = noise_request(size);
+    let request = ridged_request(size);
     let image = RenderedImage {
         size,
         rgba: vec![96; buffer_bytes],

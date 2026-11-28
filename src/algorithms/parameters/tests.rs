@@ -50,7 +50,7 @@ static SPECIFICATIONS: &[ParameterSpecification] = &[
         kind: ParameterKind::Boolean { default: false },
     },
     ParameterSpecification {
-        key: keys::COLORING,
+        key: ParameterKey::new("coloring"),
         label: "Coloring",
         description: "Selects the output palette.",
         group: Some("Color"),
@@ -87,7 +87,7 @@ fn declaration_order_is_preserved() {
             keys::FREQUENCY,
             keys::OCTAVES,
             ParameterKey::new("invert"),
-            keys::COLORING,
+            ParameterKey::new("coloring"),
             keys::TINT,
         ],
         "the parameter pane should iterate the declared order"
@@ -103,8 +103,14 @@ fn defaults_match_the_declared_specifications() {
     assert_eq!(parameters.f32(keys::FREQUENCY), Some(4.0));
     assert_eq!(parameters.u32(keys::OCTAVES), Some(5));
     assert_eq!(parameters.bool(ParameterKey::new("invert")), Some(false));
-    assert_eq!(parameters.choice(keys::COLORING), Some("ember"));
-    assert_eq!(parameters.choice_index(keys::COLORING), Some(1));
+    assert_eq!(
+        parameters.choice(ParameterKey::new("coloring")),
+        Some("ember")
+    );
+    assert_eq!(
+        parameters.choice_index(ParameterKey::new("coloring")),
+        Some(1)
+    );
     assert_eq!(
         parameters.linear_rgba(keys::TINT).map(|color| color.a),
         Some(1.0),
@@ -157,12 +163,21 @@ fn integers_clamp_to_the_inclusive_range() {
 fn choice_indices_clamp_to_the_option_count() {
     let mut parameters = ParameterSet::with_defaults(SPECIFICATIONS);
 
-    assert!(parameters.set_value(keys::COLORING, ParameterValue::Choice(99)));
-    assert_eq!(parameters.choice(keys::COLORING), Some("ember"));
-    assert_eq!(parameters.choice_index(keys::COLORING), Some(1));
+    assert!(parameters.set_value(ParameterKey::new("coloring"), ParameterValue::Choice(99)));
+    assert_eq!(
+        parameters.choice(ParameterKey::new("coloring")),
+        Some("ember")
+    );
+    assert_eq!(
+        parameters.choice_index(ParameterKey::new("coloring")),
+        Some(1)
+    );
 
-    assert!(parameters.set_value(keys::COLORING, ParameterValue::Choice(0)));
-    assert_eq!(parameters.choice(keys::COLORING), Some("slate"));
+    assert!(parameters.set_value(ParameterKey::new("coloring"), ParameterValue::Choice(0)));
+    assert_eq!(
+        parameters.choice(ParameterKey::new("coloring")),
+        Some("slate")
+    );
 }
 
 #[test]
@@ -239,7 +254,7 @@ fn serialization_sorts_keys_and_uses_stable_choice_keys() {
         "metadata keys should serialize alphabetically"
     );
     assert_eq!(
-        object.get(keys::COLORING.as_str()),
+        object.get(ParameterKey::new("coloring").as_str()),
         Some(&serde_json::Value::String("ember".to_owned())),
         "a choice should serialize by its stable key"
     );

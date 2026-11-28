@@ -9,12 +9,12 @@ use crate::algorithms::render_request::RenderRequest;
 #[test]
 fn identifiers_compare_by_their_stable_name() {
     assert_eq!(
-        AlgorithmIdentifier::new("noise-field"),
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         "identifiers built from one name should be equal"
     );
     assert_ne!(
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         AlgorithmIdentifier::new("domain-warp"),
         "different names must produce different identifiers"
     );

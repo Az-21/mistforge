@@ -8,19 +8,19 @@ use std::time::Duration;
 use super::{MAX_EXPORT_THREADS, RenderPools, export_thread_count, preview_thread_count};
 use crate::algorithms::algorithm::Algorithm as _;
 use crate::algorithms::cancel_token::CancelToken;
-use crate::algorithms::noise_field::NoiseField;
 use crate::algorithms::parameters::ParameterSet;
 use crate::algorithms::render_request::{DomainExtent, PixelSize, RenderRequest};
+use crate::algorithms::ridged_fractal::RidgedFractal;
 use crate::render::cpu_renderer::CpuRenderer;
 use crate::render::renderer::{RenderResult, Renderer as _};
 
 fn request() -> RenderRequest {
     RenderRequest::new(
-        NoiseField.identifier(),
+        RidgedFractal.identifier(),
         5,
         PixelSize::new(32, 18),
         DomainExtent::from_export_size(PixelSize::new(1920, 1080)),
-        ParameterSet::with_defaults(NoiseField.parameters()),
+        ParameterSet::with_defaults(RidgedFractal.parameters()),
     )
 }
 

@@ -50,10 +50,6 @@ pub mod keys {
     pub const WARP_PASSES: ParameterKey = ParameterKey::new("warp-passes");
     /// Base linear color used to tint the output.
     pub const TINT: ParameterKey = ParameterKey::new("tint");
-    /// Coloring mode that selects monochrome or tinted output.
-    pub const COLORING: ParameterKey = ParameterKey::new("coloring");
-    /// Number of sine waves summed into a plasma field.
-    pub const WAVES: ParameterKey = ParameterKey::new("waves");
     /// Voronoi cells per shorter-edge unit.
     pub const CELL_DENSITY: ParameterKey = ParameterKey::new("cell-density");
     /// Maximum site displacement within its Voronoi cell.

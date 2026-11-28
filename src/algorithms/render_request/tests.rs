@@ -21,7 +21,7 @@ static SPECIFICATIONS: &[ParameterSpecification] = &[ParameterSpecification {
 
 fn sample_request() -> RenderRequest {
     RenderRequest {
-        algorithm: AlgorithmIdentifier::new("noise-field"),
+        algorithm: AlgorithmIdentifier::new("ridged-fractal"),
         seed: 12_345_678_901_234_567_890,
         size: PixelSize::new(480, 270),
         domain: DomainExtent::from_export_size(PixelSize::new(1920, 1080)),
@@ -60,7 +60,7 @@ fn request_serializes_deterministically_through_json() {
     );
     assert_eq!(
         parsed.get("algorithm").and_then(serde_json::Value::as_str),
-        Some("noise-field"),
+        Some("ridged-fractal"),
         "the identifier should serialize as its stable string"
     );
     assert_eq!(

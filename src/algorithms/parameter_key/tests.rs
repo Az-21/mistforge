@@ -37,7 +37,11 @@ fn shared_keys_stay_unique() {
         keys::WARP_STRENGTH,
         keys::WARP_PASSES,
         keys::TINT,
-        keys::COLORING,
+        keys::CELL_DENSITY,
+        keys::JITTER,
+        keys::EDGE_WIDTH,
+        keys::LINE_SPACING,
+        keys::LINE_WIDTH,
     ];
 
     for (index, key) in all.iter().enumerate() {

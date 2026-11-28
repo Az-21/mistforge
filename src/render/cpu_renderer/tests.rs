@@ -4,10 +4,10 @@ use super::CpuRenderer;
 use crate::algorithms::algorithm::{Algorithm as _, AlgorithmIdentifier, RenderOutcome};
 use crate::algorithms::cancel_token::CancelToken;
 use crate::algorithms::canvas::Canvas;
-use crate::algorithms::noise_field::NoiseField;
 use crate::algorithms::parameters::ParameterSet;
 use crate::algorithms::registry;
 use crate::algorithms::render_request::{DomainExtent, PixelSize, RenderRequest};
+use crate::algorithms::ridged_fractal::RidgedFractal;
 use crate::render::renderer::{RenderError, RenderResult, Renderer as _};
 
 fn request(identifier: AlgorithmIdentifier, size: PixelSize) -> RenderRequest {
@@ -24,7 +24,7 @@ fn request(identifier: AlgorithmIdentifier, size: PixelSize) -> RenderRequest {
 
 #[test]
 fn unknown_identifiers_return_an_error() {
-    let request = request(NoiseField.identifier(), PixelSize::new(8, 5));
+    let request = request(RidgedFractal.identifier(), PixelSize::new(8, 5));
     let mut unknown = request;
     unknown.algorithm = AlgorithmIdentifier::new("missing");
 
@@ -37,7 +37,7 @@ fn unknown_identifiers_return_an_error() {
 
 #[test]
 fn empty_sizes_return_an_error() {
-    let request = request(NoiseField.identifier(), PixelSize::new(0, 5));
+    let request = request(RidgedFractal.identifier(), PixelSize::new(0, 5));
 
     let error = CpuRenderer::new()
         .render(&request, &CancelToken::new())
@@ -48,7 +48,7 @@ fn empty_sizes_return_an_error() {
 
 #[test]
 fn a_cancelled_token_returns_a_cancelled_result() {
-    let request = request(NoiseField.identifier(), PixelSize::new(32, 18));
+    let request = request(RidgedFractal.identifier(), PixelSize::new(32, 18));
     let token = CancelToken::new();
     token.cancel();
 
@@ -62,7 +62,7 @@ fn a_cancelled_token_returns_a_cancelled_result() {
 #[test]
 fn cpu_output_matches_a_direct_algorithm_call() {
     let size = PixelSize::new(32, 18);
-    let request = request(NoiseField.identifier(), size);
+    let request = request(RidgedFractal.identifier(), size);
     let result = CpuRenderer::new()
         .render(&request, &CancelToken::new())
         .expect("the render should complete");
@@ -72,7 +72,7 @@ fn cpu_output_matches_a_direct_algorithm_call() {
 
     let mut canvas =
         Canvas::try_new(size.width, size.height).expect("the reference canvas should allocate");
-    let outcome = NoiseField.render(&request, &mut canvas, &CancelToken::new());
+    let outcome = RidgedFractal.render(&request, &mut canvas, &CancelToken::new());
 
     assert_eq!(outcome, RenderOutcome::Completed);
     assert_eq!(

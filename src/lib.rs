@@ -43,8 +43,8 @@
 //! use mistforge::render::cpu_renderer::CpuRenderer;
 //! use mistforge::render::renderer::{RenderResult, Renderer as _};
 //!
-//! let algorithm = registry::find(AlgorithmIdentifier::new("noise-field"))
-//!     .expect("the built-in noise field is registered");
+//! let algorithm = registry::find(AlgorithmIdentifier::new("ridged-fractal"))
+//!     .expect("the built-in ridged fractal is registered");
 //! let request = RenderRequest::new(
 //!     algorithm.identifier(),
 //!     7,

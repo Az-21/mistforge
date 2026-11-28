@@ -73,7 +73,7 @@ impl AppState {
                 status: String::new(),
             },
             None => Self {
-                algorithm: AlgorithmIdentifier::new("noise-field"),
+                algorithm: AlgorithmIdentifier::new("ridged-fractal"),
                 base_seed,
                 parameters: ParameterSet::with_defaults(&[]),
                 selected_tile: None,

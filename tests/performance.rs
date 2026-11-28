@@ -141,7 +141,7 @@ fn measure_grid(pools: &RenderPools, requests: &[RenderRequest]) -> Duration {
 #[ignore = "release-mode performance measurement"]
 fn measure_preview_and_edit_latency() {
     let pools = RenderPools::new().expect("the render pools should build");
-    let light = preview_request_for("noise-field", 0);
+    let light = preview_request_for("contour-lines", 0);
     let warp = preview_request_for("domain-warp", 0);
 
     let light_time = median_time(5, || {
@@ -162,7 +162,7 @@ fn measure_preview_and_edit_latency() {
     let edit_latency = grid_time.saturating_add(AUTO_DEBOUNCE);
 
     println!(
-        "preview tile {PREVIEW_LONG_EDGE}x270 noise-field: {:.1} ms",
+        "preview tile {PREVIEW_LONG_EDGE}x270 contour-lines: {:.1} ms",
         milliseconds(light_time)
     );
     println!(
@@ -187,7 +187,7 @@ fn measure_preview_and_edit_latency() {
 fn measure_preview_latency_during_export() {
     let pools = RenderPools::new().expect("the render pools should build");
     let export = export_request_for("domain-warp");
-    let preview = preview_request_for("noise-field", 0);
+    let preview = preview_request_for("contour-lines", 0);
     let barrier = Barrier::new(2);
     let started_export = Instant::now();
 
@@ -229,7 +229,7 @@ fn measure_4k_exports_with_png_encoding() {
     let pools = RenderPools::new().expect("the render pools should build");
     let directory = TempDir::new().expect("a temporary export directory should exist");
 
-    for identifier in ["noise-field", "domain-warp", "voronoi-cells"] {
+    for identifier in ["contour-lines", "domain-warp", "voronoi-cells"] {
         let request = export_request_for(identifier);
         let metadata = ExportMetadata::new(&request);
         let render_started = Instant::now();

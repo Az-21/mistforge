@@ -9,7 +9,7 @@ use crate::algorithms::hash;
 use crate::algorithms::math;
 use crate::algorithms::parameter_key::{ParameterKey, keys};
 use crate::algorithms::parameters::{
-    ParameterKind, ParameterSet, ParameterSpecification, ParameterValue,
+    ChoiceOption, ParameterKind, ParameterSet, ParameterSpecification, ParameterValue,
 };
 use crate::algorithms::registry;
 use crate::export::export_rules::{ExportRequest, Resolution, ResolutionPreset};
@@ -21,6 +21,29 @@ static BOOLEAN_SPECIFICATIONS: &[ParameterSpecification] = &[ParameterSpecificat
     group: None,
     unit: None,
     kind: ParameterKind::Boolean { default: false },
+}];
+
+static CHOICE_OPTIONS: &[ChoiceOption] = &[
+    ChoiceOption {
+        key: "slate",
+        label: "Slate",
+    },
+    ChoiceOption {
+        key: "ember",
+        label: "Ember",
+    },
+];
+
+static CHOICE_SPECIFICATIONS: &[ParameterSpecification] = &[ParameterSpecification {
+    key: ParameterKey::new("coloring"),
+    label: "Coloring",
+    description: "A test choice.",
+    group: None,
+    unit: None,
+    kind: ParameterKind::Choice {
+        options: CHOICE_OPTIONS,
+        default: 0,
+    },
 }];
 
 fn request(algorithm: AlgorithmIdentifier, resolution: Resolution) -> ExportRequest {
@@ -41,7 +64,7 @@ fn request(algorithm: AlgorithmIdentifier, resolution: Resolution) -> ExportRequ
 #[test]
 fn metadata_round_trips_through_json() {
     let request = request(
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         Resolution::preset(ResolutionPreset::FullHd),
     );
     let metadata = ExportMetadata::new(&request);
@@ -59,7 +82,7 @@ fn metadata_round_trips_through_json() {
 #[test]
 fn base_seed_stays_exact_as_a_decimal_string() {
     let request = request(
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         Resolution::preset(ResolutionPreset::FullHd),
     );
     let metadata = ExportMetadata::new(&request);
@@ -80,7 +103,7 @@ fn base_seed_stays_exact_as_a_decimal_string() {
 #[test]
 fn parameter_keys_serialize_alphabetically() {
     let request = request(
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         Resolution::preset(ResolutionPreset::FullHd),
     );
     let metadata = ExportMetadata::new(&request);
@@ -100,9 +123,9 @@ fn parameter_keys_serialize_alphabetically() {
 }
 
 #[test]
-fn choices_serialize_their_stable_key_and_colors_serialize_as_arrays() {
+fn colors_serialize_as_arrays() {
     let request = request(
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         Resolution::preset(ResolutionPreset::FullHd),
     );
     let metadata = ExportMetadata::new(&request);
@@ -111,19 +134,14 @@ fn choices_serialize_their_stable_key_and_colors_serialize_as_arrays() {
         .get("parameters")
         .and_then(serde_json::Value::as_object)
         .expect("metadata should contain a parameter object");
-    let choice = parameters
-        .get(keys::COLORING.as_str())
-        .and_then(serde_json::Value::as_str);
     let tint = parameters
         .get(keys::TINT.as_str())
         .and_then(serde_json::Value::as_array);
-    let expected_choice = metadata.parameters.choice(keys::COLORING);
     let expected_tint = metadata
         .parameters
         .linear_rgba(keys::TINT)
         .expect("the tint should resolve");
 
-    assert_eq!(choice, expected_choice);
     assert_eq!(tint.map(Vec::len), Some(4));
     assert_eq!(
         tint.and_then(|components| components.first())
@@ -131,6 +149,18 @@ fn choices_serialize_their_stable_key_and_colors_serialize_as_arrays() {
             .map(math::f32_from_f64),
         Some(expected_tint.r),
         "color components should round-trip as linear RGBA values"
+    );
+}
+
+#[test]
+fn choices_serialize_their_stable_key() {
+    let parameters = ParameterSet::with_defaults(CHOICE_SPECIFICATIONS);
+    let value = serde_json::to_value(&parameters).expect("parameters should serialize");
+
+    assert_eq!(
+        value.get("coloring").and_then(serde_json::Value::as_str),
+        Some("slate"),
+        "a choice should serialize by its stable key"
     );
 }
 
@@ -189,12 +219,12 @@ fn missing_parameters_fall_back_to_defaults() {
 #[test]
 fn unknown_algorithms_and_schemas_are_rejected() {
     let request = request(
-        AlgorithmIdentifier::new("noise-field"),
+        AlgorithmIdentifier::new("ridged-fractal"),
         Resolution::preset(ResolutionPreset::FullHd),
     );
     let metadata = ExportMetadata::new(&request);
     let json = metadata.to_json().expect("metadata should serialize");
-    let unknown_algorithm = json.replace("\"noise-field\"", "\"missing-algorithm\"");
+    let unknown_algorithm = json.replace("\"ridged-fractal\"", "\"missing-algorithm\"");
     let unknown_schema = json.replace("\"schema\":1", "\"schema\":2");
 
     assert!(ExportMetadata::from_json(&unknown_algorithm).is_err());
@@ -202,24 +232,21 @@ fn unknown_algorithms_and_schemas_are_rejected() {
 }
 
 #[test]
-fn stable_choice_keys_survive_a_restored_metadata_set() {
-    let request = request(
-        AlgorithmIdentifier::new("noise-field"),
-        Resolution::preset(ResolutionPreset::FullHd),
+fn stable_choice_keys_survive_a_restored_parameter_set() {
+    let mut raw = BTreeMap::new();
+    raw.insert(
+        "coloring".to_owned(),
+        serde_json::Value::String("ember".to_owned()),
     );
-    let metadata = ExportMetadata::new(&request);
-    let json = metadata.to_json().expect("metadata should serialize");
-    let restored = ExportMetadata::from_json(&json).expect("metadata should deserialize");
-    let choice = restored.parameters.choice(keys::COLORING);
+    let restored = restore_parameters(CHOICE_SPECIFICATIONS, &raw);
+    let key = ParameterKey::new("coloring");
 
-    assert!(
-        matches!(choice, Some(key) if key == "monochrome" || key == "tinted"),
+    assert_eq!(
+        restored.choice(key),
+        Some("ember"),
         "a restored choice should use one of the declared stable keys"
     );
-    assert_eq!(
-        restored.parameters.choice_index(keys::COLORING),
-        metadata.parameters.choice_index(keys::COLORING)
-    );
+    assert_eq!(restored.choice_index(key), Some(1));
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //!
 //! One site per grid cell derives from stateless coordinate hashing, and each pixel checks only the surrounding grid cells.
 //! Cell size follows the normalized site density, so previews and exports see the same cells at different pixel densities.
+//! Borders keep a solid band with a one-pixel fade, which keeps cell edges crisp instead of washing them into the interior.
 //! Sites stay inside the middle half of their cell, which makes the three-by-three neighborhood sufficient for every pixel.
 
 use crate::algorithms::algorithm::{Algorithm, AlgorithmIdentifier, RenderOutcome};
@@ -17,21 +18,21 @@ use crate::algorithms::render_request::RenderRequest;
 
 const DEFAULT_DENSITY: u32 = 8;
 const DEFAULT_JITTER: f32 = 0.35;
-const DEFAULT_EDGE_WIDTH: f32 = 0.12;
+const DEFAULT_EDGE_WIDTH: f32 = 0.03;
 const DEFAULT_TINT: LinearRgba = LinearRgba::opaque(0.22, 0.72, 0.55);
 const MINIMUM_DENSITY: u32 = 2;
 const MAXIMUM_DENSITY: u32 = 24;
 const MINIMUM_JITTER: f32 = 0.0;
 const MAXIMUM_JITTER: f32 = 0.5;
-const MAXIMUM_EDGE_WIDTH: f32 = 0.4;
+const MAXIMUM_EDGE_WIDTH: f32 = 0.25;
 const HALF: f32 = 0.5;
 const SITE_SALT: u64 = 0x7C_0000;
 const COLOR_SALT: u64 = 0xC0_0000;
-const MINIMUM_INTENSITY: f32 = 0.35;
-const INTENSITY_RANGE: f32 = 0.65;
-const RADIAL_MINIMUM: f32 = 0.7;
-const RADIAL_RANGE: f32 = 0.3;
-const EDGE_DARKEN: f32 = 0.75;
+const MINIMUM_INTENSITY: f32 = 0.38;
+const INTENSITY_RANGE: f32 = 0.62;
+const RADIAL_MINIMUM: f32 = 0.9;
+const RADIAL_RANGE: f32 = 0.1;
+const EDGE_DARKEN: f32 = 0.88;
 
 static PARAMETERS: &[ParameterSpecification] = &[
     ParameterSpecification {
@@ -112,30 +113,11 @@ impl Algorithm for VoronoiCells {
         canvas: &mut Canvas,
         cancel: &CancelToken,
     ) -> RenderOutcome {
-        let density = request
-            .parameters
-            .u32(keys::CELL_DENSITY)
-            .unwrap_or(DEFAULT_DENSITY)
-            .clamp(MINIMUM_DENSITY, MAXIMUM_DENSITY);
-        let jitter = request
-            .parameters
-            .f32(keys::JITTER)
-            .unwrap_or(DEFAULT_JITTER)
-            .clamp(MINIMUM_JITTER, MAXIMUM_JITTER);
-        let edge_width = request
-            .parameters
-            .f32(keys::EDGE_WIDTH)
-            .unwrap_or(DEFAULT_EDGE_WIDTH)
-            .clamp(0.0, MAXIMUM_EDGE_WIDTH);
         let tint = request
             .parameters
             .linear_rgba(keys::TINT)
             .unwrap_or(DEFAULT_TINT);
-        let settings = VoronoiSettings {
-            density: math::f32_from_u32(density),
-            jitter,
-            edge_width,
-        };
+        let settings = settings_for(request);
         let seed = request.seed;
         let domain = request.domain;
         let size = request.size;
@@ -171,6 +153,34 @@ struct VoronoiSettings {
     density: f32,
     jitter: f32,
     edge_width: f32,
+    edge_anti_alias: f32,
+}
+
+fn settings_for(request: &RenderRequest) -> VoronoiSettings {
+    let density = request
+        .parameters
+        .u32(keys::CELL_DENSITY)
+        .unwrap_or(DEFAULT_DENSITY)
+        .clamp(MINIMUM_DENSITY, MAXIMUM_DENSITY);
+    let jitter = request
+        .parameters
+        .f32(keys::JITTER)
+        .unwrap_or(DEFAULT_JITTER)
+        .clamp(MINIMUM_JITTER, MAXIMUM_JITTER);
+    let edge_width = request
+        .parameters
+        .f32(keys::EDGE_WIDTH)
+        .unwrap_or(DEFAULT_EDGE_WIDTH)
+        .clamp(0.0, MAXIMUM_EDGE_WIDTH);
+    let density = math::f32_from_u32(density);
+    let shorter_edge = math::shorter_edge_f32(request.size).max(1.0);
+
+    VoronoiSettings {
+        density,
+        jitter,
+        edge_width,
+        edge_anti_alias: density / shorter_edge,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -255,7 +265,8 @@ fn shade(
     let radial = RADIAL_MINIMUM + (RADIAL_RANGE * depth);
     let border = (sample.second - sample.nearest) * settings.density;
     let edge = if settings.edge_width > 0.0 {
-        1.0 - math::smoothstep(0.0, settings.edge_width, border)
+        let fade_end = settings.edge_width + settings.edge_anti_alias;
+        1.0 - math::smoothstep(settings.edge_width, fade_end, border)
     } else {
         0.0
     };

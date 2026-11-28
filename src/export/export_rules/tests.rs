@@ -6,7 +6,6 @@ use super::{
     AspectRatio, ExportFormat, ExportRequest, ExportRules, MAX_CUSTOM_EDGE, MIN_CUSTOM_EDGE,
     Resolution, ResolutionError, ResolutionPreset,
 };
-use crate::algorithms::algorithm::AlgorithmIdentifier;
 use crate::algorithms::hash;
 use crate::algorithms::parameters::ParameterSet;
 use crate::algorithms::registry;
@@ -179,7 +178,7 @@ fn export_requests_reject_an_index_that_does_not_fit_a_u32() {
 
     assert!(
         ExportRequest::for_tile(
-            AlgorithmIdentifier::new("noise-field"),
+            algorithm.identifier(),
             1,
             oversized,
             &parameters,
